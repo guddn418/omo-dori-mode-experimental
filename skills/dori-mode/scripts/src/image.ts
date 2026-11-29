@@ -4,7 +4,7 @@
  * code-yeongyu/senpi#5674 is fully fixed: with no OpenAI API key it says "Image generation is not configured" (since
  * senpi#5677 it no longer tries xAI), and in a host that runs several sessions a GPT session's native-bypass flag leaks
  * into a Claude session, which then only gets "use the native image_generation tool" back (its fix senpi#5676 was closed unmerged on 2026-11-24). Every Dori
- * account already has the chatgpt-subscription OAuth login, so this asks omo for its token (imageLogin), never prints it,
+ * account already has the chatgpt-subscription OAuth login (an unpinned Codex login), so this asks omo for it (imageLogin), never prints it,
  * and writes the PNG. Image models draw Korean letters badly: ask for blank signs and put the words on
  * with code afterwards (references/writing.md, "Pictures").
  */
@@ -40,20 +40,42 @@ const tokenAccountId = (access: string): string | undefined => {
 };
 
 /**
- * The login is omo's own: `omo auth print-bearer-token` gives the token omo would use for chatgpt-subscription (its
- * pinned account, its pool and rotation, refreshed when it would expire within 15 minutes), so this never reads or
- * second-guesses auth.json. The token stays in this process: never printed, logged or written.
+ * The login is omo's own, and only when it is unambiguous. `omo auth check --json --credentials` exports, refreshed, the
+ * credential omo hands outside programs (its flat login: omo has no public way to export a pinned or rotated pool slot,
+ * code-yeongyu/senpi#2885) beside every account's route and pin. So dori image refuses, before any request, the logins
+ * that credential may not be: a pinned account (the pin would be ignored), a live "Continue with ChatGPT" account (route
+ * siwc: api.openai.com, not the Codex backend), an account list omo could not read (it then prints `accounts: []`), and
+ * a token with no Codex account claim. omo reads the credential and the list in two steps, so a login changed between
+ * them is not caught (residual, upstream). The token stays in this process: never printed, logged or written.
  */
-const BEARER_ARGV = ["omo", "auth", "print-bearer-token", "--provider", "chatgpt-subscription", "--min-expiry", "15m"] as const;
+const CHECK_ARGV = ["omo", "auth", "check", "--provider", "chatgpt-subscription", "--json", "--credentials"] as const;
+
+type Account = { readonly name?: unknown; readonly route?: unknown; readonly pinned?: unknown; readonly signedOut?: unknown };
 
 export const imageLogin = async (run: Runner): Promise<Login> => {
-  const ran = await run(BEARER_ARGV, { timeoutMs: 60_000 });
-  const access = ran.code === 0 ? ran.out.trim() : "";
-  if (!access || access.includes("\n")) throw new ImageError("IMAGE_NO_LOGIN", `omo has no chatgpt-subscription login on this account (${BEARER_ARGV.join(" ")}: exit ${ran.code} ${ran.err.split("\n")[0] ?? ""}): log in to ChatGPT in omo (/login)`);
+  const ran = await run(CHECK_ARGV, { timeoutMs: 60_000 });
+  const noLogin = (why: string): ImageError => new ImageError("IMAGE_NO_LOGIN", `omo has no ready chatgpt-subscription login on this account (${CHECK_ARGV.join(" ")}: exit ${ran.code}, ${why}): log in to ChatGPT in omo (/login)`);
+  let check: { status?: unknown; reason?: unknown; accounts?: unknown; credentials?: unknown };
+  try {
+    check = JSON.parse(ran.out);
+  } catch {
+    throw noLogin(ran.err.split("\n")[0] || "no JSON answer");
+  }
+  if (ran.code !== 0 || check.status !== "ready") throw noLogin(`status ${String(check.status)} ${String(check.reason ?? "")}`.trim());
+  const access = typeof check.credentials === "string" ? check.credentials.trim() : "";
+  if (!access || access.includes("\n")) throw noLogin("no single credential exported");
+  if (!Array.isArray(check.accounts) || check.accounts.length === 0) throw new ImageError("IMAGE_LOGIN_UNKNOWN", "omo exported a login but listed no accounts, so it cannot be told which one it is: run omo auth check --provider chatgpt-subscription and fix the login in omo (/login)");
+  const accounts = check.accounts as readonly Account[];
+  const pinned = accounts.find((a) => a.pinned === true);
+  if (pinned) throw new ImageError("IMAGE_LOGIN_PINNED", `${String(pinned.name)}: omo pins this ChatGPT account, but the login omo exports to other programs ignores the pin, so the picture could go to another account: unpin it in omo (/login)`);
+  const other = accounts.find((a) => a.signedOut !== true && a.route !== "legacy");
+  if (other) throw new ImageError("IMAGE_LOGIN_NOT_CODEX", `${String(other.name)}: a live ChatGPT login of route ${String(other.route)} ("Continue with ChatGPT" targets api.openai.com, not the Codex backend): dori image needs only "ChatGPT Plus/Pro (Codex)" logins; sign that one out in omo (/login)`);
   const accountId = tokenAccountId(access);
-  if (!accountId) throw new ImageError("IMAGE_NO_LOGIN", "the chatgpt-subscription token omo gave names no ChatGPT account (no chatgpt_account_id claim)");
+  if (!accountId) throw new ImageError("IMAGE_LOGIN_NOT_CODEX", "the login omo exported names no ChatGPT account (no chatgpt_account_id claim): dori image needs the \"ChatGPT Plus/Pro (Codex)\" login");
   return { access, accountId };
 };
+
+const REFUSALS: ReadonlySet<string> = new Set(["IMAGE_NO_LOGIN", "IMAGE_LOGIN_UNKNOWN", "IMAGE_LOGIN_PINNED", "IMAGE_LOGIN_NOT_CODEX"]);
 
 export const imageRequest = (login: Login, ask: Ask): { url: string; init: RequestInit } => ({
   url: ENDPOINT,
@@ -133,7 +155,7 @@ const imageCommand: Command = async (context) => {
     console.log(`IMAGE_WROTE ${made.out} bytes=${made.bytes}`);
     if (made.revised) console.log(`IMAGE_PROMPT ${made.revised.replace(/\s+/g, " ").slice(0, 400)}`);
   } catch (e) {
-    if (e instanceof ImageError) die(e.message, e.code === "IMAGE_NO_LOGIN" ? 2 : 1);
+    if (e instanceof ImageError) die(e.message, REFUSALS.has(e.code) ? 2 : 1);
     throw e;
   }
 };

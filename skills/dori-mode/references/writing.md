@@ -32,7 +32,7 @@ Send finished files (videos, images, reports) the moment they exist, in the main
 
 ## Pictures
 
-Draw pictures with `dori image`, not omo's `generate_image`, until [code-yeongyu/senpi#5674](https://github.com/code-yeongyu/senpi/issues/5674) is closed: on the Dori accounts `generate_image` answers "Image generation is not configured" (no OpenAI API key) or, in a host that runs several sessions, only "use the native image_generation tool" (the leaked native-bypass flag, senpi#5676). `dori image` draws with the account's own ChatGPT subscription login, taken from omo (`omo auth print-bearer-token`), so every Dori can run it as it is; it never prints the login.
+Draw pictures with `dori image`, not omo's `generate_image`, until [code-yeongyu/senpi#5674](https://github.com/code-yeongyu/senpi/issues/5674) is closed: on the Dori accounts `generate_image` answers "Image generation is not configured" (no OpenAI API key) or, in a host that runs several sessions, only "use the native image_generation tool" (the leaked native-bypass flag, senpi#5676). `dori image` draws with the account's own ChatGPT subscription login, taken from omo (`omo auth check --json --credentials`), so every Dori can run it as it is; it never prints the login. It needs one unpinned "ChatGPT Plus/Pro (Codex)" login, as every Dori account has; a pinned account or a live "Continue with ChatGPT" login is refused before any request (`IMAGE_LOGIN_PINNED`, `IMAGE_LOGIN_NOT_CODEX`, `references/scripts.md`).
 
     dori image ~/outbox/<dir>/picture.png --text-file prompt.txt [--size 1536x1024] [--file reference.png]
 
