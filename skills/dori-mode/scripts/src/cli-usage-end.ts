@@ -18,6 +18,11 @@ export const USAGE_END = `                                       --text-file pos
                                        <reason> (also in the watch log) and exits 1. Use it for every [LEAD] relay
   presence <slack|discord>             keep the account shown as online until stopped
   transcribe <audio-file>              run hooks.transcribe and print the text
+  image <out.png> --text PROMPT | --text-file FILE [--size WxH|auto] [--file REF_IMAGE ...] [--model M]
+                                       draw a picture with this account's ChatGPT subscription login (Codex image_generation,
+                                       the stand-in for omo generate_image until senpi#5674 is fixed): IMAGE_WROTE <out>,
+                                       IMAGE_NO_LOGIN (exit 2) with no chatgpt-subscription login, IMAGE_HTTP_<status> or
+                                       IMAGE_NONE; no letters in the prompt, Korean words go on afterwards with code
   inbound slack [--loop MIN]           print INBOUND lines: unread thread replies (threads view), replies in threads
                                        the Dori posted in (any helper), DMs and channels with unread mentions
   inbound telegram [--loop MIN]        print INBOUND lines: the owner's Telegram DMs and his messages in the configured
