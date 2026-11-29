@@ -28,11 +28,40 @@ type Login = { readonly access: string; readonly accountId: string };
 type Ref = { readonly mime: string; readonly data: string };
 type Ask = { readonly prompt: string; readonly size: string; readonly model: string; readonly refs: readonly Ref[] };
 
-export const imageLogin = (auth: unknown): Login | undefined => {
-  const entry = (auth as Record<string, unknown> | null)?.["chatgpt-subscription"] as Record<string, unknown> | undefined;
-  const access = entry?.["access"];
-  const accountId = entry?.["accountId"];
-  return typeof access === "string" && access && typeof accountId === "string" && accountId ? { access, accountId } : undefined;
+type Slot = { readonly name?: unknown; readonly access?: unknown; readonly expires?: unknown; readonly signedOut?: unknown };
+
+// the ChatGPT account id is a claim of the OAuth access token (omo reads it the same way for a pooled account)
+const tokenAccountId = (access: string): string | undefined => {
+  try {
+    const claims = JSON.parse(Buffer.from(access.split(".")[1] ?? "", "base64url").toString("utf8"));
+    const id = claims?.["https://api.openai.com/auth"]?.chatgpt_account_id;
+    return typeof id === "string" && id ? id : undefined;
+  } catch {
+    return undefined; // not a JWT: only the flat accountId can name its account
+  }
+};
+
+/**
+ * omo keeps several ChatGPT logins as a pool (accounts, pinned, order) beside the flat fields of the one it last used.
+ * A pin is the user's choice and is used alone; with none, the flat login comes first, then the pool in the user's
+ * order. A signed-out or expired login is skipped (this never refreshes a login: running omo does). The account id
+ * comes from the chosen token, so a pooled login never goes out with the flat login's account id.
+ */
+export const imageLogin = (auth: unknown, now: number): Login | undefined => {
+  const entry = (auth as Record<string, unknown> | null)?.["chatgpt-subscription"] as (Slot & { accountId?: unknown; pinned?: unknown; order?: unknown; accounts?: unknown }) | undefined;
+  if (!entry) return undefined;
+  const slots = (Array.isArray(entry.accounts) ? entry.accounts : []) as Slot[];
+  const order = Array.isArray(entry.order) ? entry.order : [];
+  const pooled = [...order.map((name) => slots.find((s) => s.name === name)), ...slots].filter((s): s is Slot => s !== undefined);
+  const pinned = typeof entry.pinned === "string" ? slots.find((s) => s.name === entry.pinned) : undefined;
+  const candidates = typeof entry.pinned === "string" ? (pinned ? [pinned] : []) : [entry, ...pooled];
+  for (const slot of candidates) {
+    const { access, expires } = slot;
+    if (typeof access !== "string" || !access || slot.signedOut === true || (typeof expires === "number" && expires <= now)) continue;
+    const accountId = tokenAccountId(access) ?? (access === entry.access && typeof entry.accountId === "string" ? entry.accountId : undefined);
+    if (accountId) return { access, accountId };
+  }
+  return undefined;
 };
 
 export const imageRequest = (login: Login, ask: Ask): { url: string; init: RequestInit } => ({
@@ -86,8 +115,8 @@ type Job = { readonly out: string; readonly prompt: string; readonly size: strin
 
 export const makeImage = async (deps: Deps, job: Job): Promise<{ out: string; bytes: number; revised?: string }> => {
   const authPath = join(deps.agentDir, "auth.json");
-  const login = imageLogin(await Bun.file(authPath).json().catch(() => null));
-  if (!login) throw new ImageError("IMAGE_NO_LOGIN", `no chatgpt-subscription login in ${authPath}: log in to ChatGPT in omo (/login) on this account`);
+  const login = imageLogin(await Bun.file(authPath).json().catch(() => null), Date.now());
+  if (!login) throw new ImageError("IMAGE_NO_LOGIN", `no usable chatgpt-subscription login in ${authPath} (none, signed out, expired, or the pinned account is): log in to ChatGPT in omo (/login) on this account, or run omo once so it refreshes`);
   const refs = await Promise.all(job.refs.map(async (p) => ({ mime: MIME[extname(p).toLowerCase()] ?? "image/png", data: Buffer.from(await Bun.file(p).arrayBuffer()).toString("base64") })));
   const { url, init } = imageRequest(login, { prompt: job.prompt, size: job.size, model: job.model, refs });
   const res = await deps.fetch(url, { ...init, signal: AbortSignal.timeout(600_000) });

@@ -32,11 +32,44 @@ test("the request asks Codex for one image_generation call with the prompt, size
   expect(body.input).toEqual([{ role: "user", content: [{ type: "input_text", text: "a red fox" }, { type: "input_image", image_url: "data:image/jpeg;base64,QUJD" }] }]);
 });
 
+const NOW = 1_800_000_000_000;
+const b64url = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString("base64url");
+// an OAuth access token as ChatGPT issues it: the account id is a claim of the token
+const jwt = (account: string): string => `${b64url({ alg: "none" })}.${b64url({ "https://api.openai.com/auth": { chatgpt_account_id: account } })}.sig`;
+
 test("the login is the chatgpt-subscription OAuth entry; anything else is no login", () => {
-  expect(imageLogin({ "chatgpt-subscription": { type: "oauth", access: "a", accountId: "b", refresh: "r" } })).toEqual({ access: "a", accountId: "b" });
-  expect(imageLogin({ "chatgpt-subscription": { type: "oauth", access: "a" } })).toBeUndefined();
-  expect(imageLogin({ openai: { key: "x" } })).toBeUndefined();
-  expect(imageLogin(null)).toBeUndefined();
+  expect(imageLogin({ "chatgpt-subscription": { type: "oauth", access: "a", accountId: "b", refresh: "r" } }, NOW)).toEqual({ access: "a", accountId: "b" });
+  expect(imageLogin({ "chatgpt-subscription": { type: "oauth", access: "a" } }, NOW)).toBeUndefined();
+  expect(imageLogin({ openai: { key: "x" } }, NOW)).toBeUndefined();
+  expect(imageLogin(null, NOW)).toBeUndefined();
+});
+
+test("a pinned account is used with its own account id, not the stale flat one", () => {
+  // Given: the flat fields still hold account A while the pin names a fresh account B
+  const auth = { "chatgpt-subscription": { type: "oauth", access: jwt("acct-A"), accountId: "acct-A", expires: NOW - 1, pinned: "login-2", accounts: [
+    { name: "default", access: jwt("acct-A"), refresh: "ra", expires: NOW - 1 },
+    { name: "login-2", access: jwt("acct-B"), refresh: "rb", expires: NOW + 60_000 },
+  ] } };
+  // Then
+  expect(imageLogin(auth, NOW)).toEqual({ access: jwt("acct-B"), accountId: "acct-B" });
+});
+
+test("a pinned account that is signed out or expired is no login, never another account", () => {
+  const pool = (slot: Record<string, unknown>) => ({ "chatgpt-subscription": { type: "oauth", access: jwt("acct-A"), accountId: "acct-A", expires: NOW + 60_000, pinned: "login-2", accounts: [{ name: "login-2", access: jwt("acct-B"), refresh: "rb", ...slot }] } });
+  expect(imageLogin(pool({ expires: NOW + 60_000, signedOut: true }), NOW)).toBeUndefined();
+  expect(imageLogin(pool({ expires: NOW - 1 }), NOW)).toBeUndefined();
+});
+
+test("with no pin an expired flat login gives way to the first live account in the user's order", () => {
+  // Given
+  const auth = { "chatgpt-subscription": { type: "oauth", access: jwt("acct-A"), accountId: "acct-A", expires: NOW - 1, order: ["login-4"], accounts: [
+    { name: "default", access: jwt("acct-A"), refresh: "ra", expires: NOW - 1 },
+    { name: "login-2", access: jwt("acct-C"), refresh: "rc", expires: NOW + 60_000, signedOut: true },
+    { name: "login-3", access: jwt("acct-D"), refresh: "rd", expires: NOW + 60_000 },
+    { name: "login-4", access: jwt("acct-E"), refresh: "re", expires: NOW + 60_000 },
+  ] } };
+  // Then
+  expect(imageLogin(auth, NOW)).toEqual({ access: jwt("acct-E"), accountId: "acct-E" });
 });
 
 test("the stream gives the last image and the error events", () => {
@@ -60,7 +93,7 @@ test("no chatgpt login is refused before any request", async () => {
   // When
   const made = makeImage({ agentDir, fetch: async () => { calls++; return new Response(""); } }, { out: join(agentDir, "x.png"), prompt: "p", size: "1024x1024", model: "m", refs: [] });
   // Then
-  await expect(made).rejects.toThrow(new ImageError("IMAGE_NO_LOGIN", `no chatgpt-subscription login in ${join(agentDir, "auth.json")}: log in to ChatGPT in omo (/login) on this account`));
+  await expect(made).rejects.toThrow(new ImageError("IMAGE_NO_LOGIN", `no usable chatgpt-subscription login in ${join(agentDir, "auth.json")} (none, signed out, expired, or the pinned account is): log in to ChatGPT in omo (/login) on this account, or run omo once so it refreshes`));
   expect(calls).toBe(0);
 });
 
