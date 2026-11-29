@@ -30,6 +30,14 @@ When the work is done, remove your "eyes" reaction and close (archive) the threa
 
 Send finished files (videos, images, reports) the moment they exist, in the main channel rather than buried in a thread. For anything visual, show before and after.
 
+## Pictures
+
+Draw pictures with `dori image`, not omo's `generate_image`, until [code-yeongyu/senpi#5674](https://github.com/code-yeongyu/senpi/issues/5674) is closed: on the Dori accounts `generate_image` answers "Image generation is not configured" (no OpenAI API key) or, in a host that runs several sessions, only "use the native image_generation tool" (the leaked native-bypass flag, senpi#5676). `dori image` draws with the account's own ChatGPT subscription login, taken from omo (`omo auth check --json --credentials`), so every Dori can run it as it is; it never prints the login. It needs one unpinned "ChatGPT Plus/Pro (Codex)" login, as every Dori account has; a pinned account or a live "Continue with ChatGPT" login is refused before any request (`IMAGE_LOGIN_PINNED`, `IMAGE_LOGIN_NOT_CODEX`, `references/scripts.md`).
+
+    dori image ~/outbox/<dir>/picture.png --text-file prompt.txt [--size 1536x1024] [--file reference.png]
+
+Image models draw Korean letters badly. Ask for blank signs, plates and speech bubbles ("no text, no letters, no numbers" in the prompt), then put the Korean words on afterwards with code (PIL with a Noto Sans CJK KR font), at a size where each syllable still reads (2026-11-29 dori-village: 16px made 돌 read as 들). The size is a request: the answer can come back a little larger or smaller (1024x1024 came back 1218x1292), so measure the file before you place words on it.
+
 ## Asking
 
 Ask only for what needs the owner's hand or a product choice with no obvious answer. Give numbered options with your pick, and ping again until it is settled. The owner reserves a decision only by saying so in its thread.

@@ -47,6 +47,7 @@ import { threadCommands } from "./cli-thread.ts";
 import { handoverCommands } from "./cli-handover.ts";
 import { directivesCommands } from "./cli-directives.ts";
 import { journalCommands } from "./cli-journal.ts";
+import { imageCommands } from "./image.ts";
 
 await resolveInstance(process.cwd());
 await loadEnvFile(envFilePath());
@@ -139,7 +140,7 @@ const options = {
   rule: { type: "string" }, outcome: { type: "string" }, lesson: { type: "string", multiple: true }, global: { type: "boolean" },
   job: { type: "string" }, in: { type: "string", multiple: true }, out: { type: "string" }, rl: { type: "boolean" }, mem: { type: "string" }, "mem-per-worker": { type: "string" }, items: { type: "string" }, want: { type: "string" }, sync: { type: "string", multiple: true }, env: { type: "string", multiple: true }, tools: { type: "string", multiple: true }, back: { type: "string", multiple: true }, caller: { type: "string" }, "helpers-only": { type: "boolean" }, local: { type: "boolean" }, on: { type: "string" }, "not-on": { type: "string" }, except: { type: "string", multiple: true },
   reply: { type: "string" }, again: { type: "boolean" }, "stale-again": { type: "boolean" }, channel: { type: "string" }, "reply-to": { type: "string" }, posted: { type: "string" }, "post-summary": { type: "boolean" }, "rollover-outcome": { type: "string" }, "rollover-unresolved": { type: "boolean" }, stuck: { type: "boolean" },
-  step: { type: "string" }, "remote-effect": { type: "string", multiple: true },
+  step: { type: "string" }, "remote-effect": { type: "string", multiple: true }, size: { type: "string" },
   "wall-minutes": { type: "string" }, "token-limit": { type: "string" }, "cost-limit": { type: "string" }, "activity-path": { type: "string", multiple: true },
   "delete-branch": { type: "boolean" }, "no-test": { type: "string" }, "install-task": { type: "boolean" }, only: { type: "string", multiple: true }, log: { type: "string" }, priority: { type: "string" }, ask: { type: "string" }, "read-only": { type: "boolean" }, "owner-link": { type: "string" }, hash: { type: "string" }, question: { type: "string" },
   source: { type: "string" }, days: { type: "string" }, json: { type: "boolean" }, "no-send": { type: "boolean" }, fixed: { type: "boolean" }, "ack-promise": { type: "boolean" },
@@ -197,6 +198,7 @@ const commands: Readonly<Record<string, Command>> = {
   ...handoverCommands,
   ...directivesCommands,
   ...journalCommands,
+  ...imageCommands,
 };
 const handler = Object.hasOwn(commands, command) ? commands[command] : undefined;
 
