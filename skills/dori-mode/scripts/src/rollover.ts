@@ -772,7 +772,8 @@ export const ownerMessagesFor = (o: { readonly inbox: string; readonly ownerIds:
 // A user message of a session log: its line number in the log, its time and its text (the lead's and the owner's lines).
 export type Said = { readonly line: number; readonly at: string; readonly text: string };
 
-// The lead's and the owner's lines in a session log: the text of its user messages, with their time.
+// The lead's and the owner's lines in a session log: the text of its user messages, with their time; hc tags a send from an agent terminal with its sender, <hc from="t29 lead">text</hc> (runtime/hc/deliver.ts), and the text is what the sender typed inside the tag (ZzangDori ROLLOVER_AUDIT 2026-11-30: its [LEAD] lines never reached a handover note)
+export const hcText = (text: string): string => /^<hc from="[^"]*">([\s\S]*?)(?:<\/hc>|$)/.exec(text)?.[1] ?? text;
 export const userLines = (log: string | undefined): Said[] => {
   let raw = "";
   try {
@@ -792,13 +793,12 @@ export const userLines = (log: string | undefined): Said[] => {
     if (o.message?.role !== "user") return;
     const c = o.message.content;
     const text = typeof c === "string" ? c : Array.isArray(c) ? c.flatMap((x: { type?: string; text?: string }) => (x?.type === "text" && typeof x.text === "string" ? [x.text] : [])).join(" ") : "";
-    if (text.trim()) out.push({ line: i + 1, at: o.timestamp ?? "", text });
+    if (text.trim()) out.push({ line: i + 1, at: o.timestamp ?? "", text: hcText(text) });
   });
   return out;
 };
 
-// [LEAD] lines that run the machinery (nudges, handover and rollover steps, checks, the directive top-up that the brief
-// also gets) are not instructions the conversation alone holds
+// [LEAD] lines that run the machinery (nudges, handover and rollover steps, checks, the directive top-up that the brief also gets) are not instructions the conversation alone holds
 const MACHINE = /^\[LEAD\]\s*(your work thread has had no update|Handover of|An automatic rollover|지침 보충|The handover of)|HANDOVER_|dori handover (ready|ack)|INTENT_CHECK|DIRECTIVE_AUDIT|\bSTUCK\b/;
 
 // The lead's own instructions among a log's user lines (the [LEAD] lines that are not machinery), from since (ms) on.

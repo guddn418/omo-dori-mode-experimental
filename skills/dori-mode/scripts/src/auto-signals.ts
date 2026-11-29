@@ -6,7 +6,7 @@ import type { FlowDeps } from "./done-flow.ts";
 import { laneArea, loadTree, stuckStep, type Tree } from "./explore.ts";
 import { leadSessionFiles } from "./lead-sessions.ts";
 import type { Lane } from "./registry.ts";
-import { sessionStart } from "./rollover.ts";
+import { hcText, sessionStart } from "./rollover.ts";
 import { iso, type Runner } from "./run.ts";
 import { sessionDirFor } from "./session-id.ts";
 
@@ -297,7 +297,7 @@ export const readLeadRelays = async (files: readonly string[], since = 0): Promi
       if (e.message?.role !== "user" || Date.parse(e.timestamp ?? "") < since) continue;
       // the message's own text parts only (strings() would also pick up each part's "type": "text")
       const c = e.message.content;
-      const text = (typeof c === "string" ? c : Array.isArray(c) ? (c as { text?: unknown }[]).flatMap((p) => (typeof p?.text === "string" ? [p.text] : [])).join("\n") : "").trim();
+      const text = hcText(typeof c === "string" ? c : Array.isArray(c) ? (c as { text?: unknown }[]).flatMap((p) => (typeof p?.text === "string" ? [p.text] : [])).join("\n") : "").trim();
       if (text.startsWith("[LEAD]")) out.push({ at: e.timestamp ?? "", text: text.split(/\n<omo-|\n<system-reminder/)[0]?.trim() ?? text });
     }
   }
