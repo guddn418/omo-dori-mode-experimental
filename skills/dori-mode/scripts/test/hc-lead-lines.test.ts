@@ -25,6 +25,7 @@ const oldLog = (): string => {
     said("2026-11-26T05:01:42Z", "[LEAD] h3-scene-chain: typed through herdr, no tag"),
     said("2026-11-26T05:02:00Z", '<hc from="t34 zzangdori-lead">[LEAD] your work thread has had no update for 15 min</hc>'),
     said("2026-11-26T05:03:00Z", '<hc from="t12 other-lane">[REPORT] other | milestone | not the lead</hc>'),
+    said("2026-11-26T05:04:00Z", '<hc from="t29 zzangdori-lead-2" reach="hc send t29 when done or stuck">[LEAD] h3-scene-chain: strip only the outer </hc> tag; keep the rest</hc>'),
   ].join("\n")}\n`);
   return log;
 };
@@ -34,10 +35,11 @@ test("the lead's [LEAD] lines hc tagged with its sender are the lead's instructi
   expect(got).toEqual([
     [2, '[LEAD] h3-scene-chain 새 세션: 형(1576742225528758376): "장면은 한 줄로"\n둘째 줄'],
     [3, "[LEAD] h3-scene-chain: typed through herdr, no tag"],
+    [6, "[LEAD] h3-scene-chain: strip only the outer </hc> tag; keep the rest"],
   ]);
 });
 
 test("the lead relays read for the directive audit and the intent check include the hc-tagged ones", async () => {
   const got = (await readLeadRelays([oldLog()], Date.parse("2026-11-26T01:47:46Z"))).map((r) => r.text);
-  expect(got).toEqual(['[LEAD] h3-scene-chain 새 세션: 형(1576742225528758376): "장면은 한 줄로"\n둘째 줄', "[LEAD] h3-scene-chain: typed through herdr, no tag", "[LEAD] your work thread has had no update for 15 min"]);
+  expect(got).toEqual(['[LEAD] h3-scene-chain 새 세션: 형(1576742225528758376): "장면은 한 줄로"\n둘째 줄', "[LEAD] h3-scene-chain: typed through herdr, no tag", "[LEAD] your work thread has had no update for 15 min", "[LEAD] h3-scene-chain: strip only the outer </hc> tag; keep the rest"]);
 });

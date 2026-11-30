@@ -773,7 +773,7 @@ export const ownerMessagesFor = (o: { readonly inbox: string; readonly ownerIds:
 export type Said = { readonly line: number; readonly at: string; readonly text: string };
 
 // The lead's and the owner's lines in a session log: the text of its user messages, with their time; hc tags a send from an agent terminal with its sender, <hc from="t29 lead">text</hc> (runtime/hc/deliver.ts), and the text is what the sender typed inside the tag (ZzangDori ROLLOVER_AUDIT 2026-11-30: its [LEAD] lines never reached a handover note)
-export const hcText = (text: string): string => /^<hc from="[^"]*">([\s\S]*?)(?:<\/hc>|$)/.exec(text)?.[1] ?? text;
+export const hcText = (text: string): string => { const open = /^<hc from="[^"]*"(?: [a-z]+="[^"]*")*>/.exec(text)?.[0]; if (!open) return text; const body = text.slice(open.length); const end = body.lastIndexOf("</hc>"); return end < 0 ? body : body.slice(0, end); };
 export const userLines = (log: string | undefined): Said[] => {
   let raw = "";
   try {
