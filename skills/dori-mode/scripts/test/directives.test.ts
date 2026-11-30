@@ -244,7 +244,7 @@ test("directive-audit: a local entry enters the ledger no earlier than the earli
   const lane = { title: "g", thread: "discord:42", done: "x", cwd: "/work/hr35-isaac" };
   // 09:30 KST, before he said it; 17:00 KST, after his first message and before the second
   await deps.registry.write({ ...lane, key: "morning", brief: await write("morning.md", fields), openedAt: "2026-10-16T00:30:00.000Z" });
-  await deps.registry.write({ ...lane, key: "after", brief: await write("after.md", fields), openedAt: "2026-10-16T08:00:00.000Z" });
+  await deps.registry.write({ ...lane, key: "after", brief: await write("after.md", fields), openedAt: "2026-10-16T08:00:00.000Z", directives: { applied: [], waived: [], ledger: loadLedger(deps.config).entries.map((e) => e.id) } });
   const r = await runDirectiveAudit(deps, { since: "2026-10-15T15:00:00.000Z", inbox, owner: "7", dryRun: true });
   const ids = r.gaps.map((g) => `${g.lane} ${g.id}`);
   expect(ids).not.toContain("morning options-ledger");
@@ -277,9 +277,9 @@ test("directive-audit: a directive that entered the ledger after the lane opened
     const r = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7", dryRun: true });
     return { ids: r.gaps.map((g) => `${g.lane} ${g.id}`), lines: r.lines };
   };
-  // the ledger's date: an entry dated after the day the lane opened is not its gap; an entry of the same day still is
+  // the ledger's date: an entry dated after the day the lane opened is not its gap (a same-day local one: order unknown, below)
   let r = await audit();
-  expect(r.ids).toEqual(expect.arrayContaining(["gappy options-ledger", "gappy docs-same-pr", "early docs-same-pr"]));
+  expect(r.ids).toEqual(expect.arrayContaining(["gappy docs-same-pr", "early docs-same-pr"]));
   expect(r.ids).not.toContain("early options-ledger");
   expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE early options-ledger:"))).toBe(true);
   // the commits that put eight-steps (fork, dated 2026-10-14) and options-ledger (local) into the ledger came an hour after
@@ -299,8 +299,8 @@ test("directive-audit: a directive that entered the ledger after the lane opened
   // the fork ledger is read as committed: its commit time counts
   expect(r.ids).not.toContain("gappy eight-steps");
   expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE gappy eight-steps:") && l.includes("2026-10-16T06:00:00.000Z"))).toBe(true);
-  // the local ledger is read live and committed later (often in batches): only its date counts, so a same-day entry stays a gap
-  expect(r.ids).toContain("gappy options-ledger");
+  // the local ledger is read live and committed later (often in batches): only its date counts, so a same-day entry is order unknown
+  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE gappy options-ledger:") && l.includes("order unknown"))).toBe(true);
   // an entry already in the ledger when the lane opened and in neither its brief nor a relay: still a gap
   expect(r.ids).toEqual(expect.arrayContaining(["gappy docs-same-pr", "early docs-same-pr"]));
   // a [LEAD] line that names it, typed into another lane's session, does not supply it to gappy
