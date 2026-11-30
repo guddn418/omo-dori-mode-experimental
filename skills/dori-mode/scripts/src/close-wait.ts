@@ -21,7 +21,8 @@ export const CLOSE_QUIET_MS = 3_000;
 // ends: each change is read at once and once more this long after the last change of a burst.
 const TRAIL_MS = 100;
 
-export type LaneRest = { readonly atRest: boolean; readonly why: string; readonly log?: string; readonly quietMs?: number };
+// screen: the log shows the turn ended while the screen shows a running one (another conversation in the pane)
+export type LaneRest = { readonly atRest: boolean; readonly why: string; readonly log?: string; readonly quietMs?: number; readonly screen?: boolean };
 
 type Tail = { readonly last?: { readonly type: string; readonly customType?: string; readonly role?: string; readonly stopReason?: string }; readonly at?: number };
 
@@ -97,7 +98,7 @@ export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> =>
     const { last, at } = tail;
     const quietMs = at === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Date.now() - at);
     if (!last || ended(tail)) {
-      if (lane.pane && (await screenBusy(deps, lane.pane))) return { atRest: false, why: "its log shows the turn ended but its screen shows a running turn (another conversation in its pane?)", log };
+      if (lane.pane && (await screenBusy(deps, lane.pane))) return { atRest: false, why: "its log shows the turn ended but its screen shows a running turn (another conversation in its pane?)", log, screen: true };
       return { atRest: true, why: "its turn ended", log, quietMs };
     }
     if (lane.pane && !(await paneLife(deps.run, lane.pane)).live) return { atRest: true, why: "its pane is gone", log, quietMs: Number.POSITIVE_INFINITY };
@@ -112,7 +113,9 @@ export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> =>
 // log's folder (no polling; the folder, since a conversation begun in its pane by /new writes its own log there) and by
 // the end of the quiet time, and read once more at the bound, where a turn that ended counts even if the log was not
 // quiet yet. While the screen alone shows the turn, the pane is read again quietMs after the last read: its busy mark
-// can clear after the last write. A lane with no log cannot be watched, so it is read once.
+// can clear after the last write. Once the screen showed a turn the log did not, the log's quiet says nothing about that
+// conversation: the lane counts as at rest only after its screen was seen idle for quietMs, read again at its end (review 5
+// of #542). A lane with no log cannot be watched, so it is read once.
 export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quietMs = CLOSE_QUIET_MS): Promise<LaneRest & { readonly waited: boolean; readonly waitedMs: number }> => {
   const first = await laneRest(deps, lane);
   const log = first.log;
@@ -126,6 +129,8 @@ export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quiet
     let reading = false;
     let again = false;
     let busy = !first.atRest;
+    let diverged = Boolean(first.screen);
+    let idleSince: number | undefined;
     let quiet: ReturnType<typeof setTimeout> | undefined;
     let trail: ReturnType<typeof setTimeout> | undefined;
     const finish = (r: LaneRest): void => {
@@ -147,11 +152,17 @@ export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quiet
         again = false;
         const r = await laneRest(deps, lane);
         if (settled) return;
-        if (settledNow(r)) return finish(r);
+        if (r.screen) diverged = true;
+        idleSince = r.atRest ? (idleSince ?? Date.now()) : undefined;
+        const idleMs = idleSince === undefined ? 0 : Date.now() - idleSince;
+        if (diverged ? r.atRest && idleMs >= quietMs : settledNow(r)) return finish(r);
         clearTimeout(quiet);
-        if (r.atRest) quiet = setTimeout(() => void read(), quietMs - (r.quietMs ?? 0));
+        if (diverged && r.atRest) {
+          if (idleMs === 0) say(`CLOSE_WAIT_QUIET ${lane.key}: its screen shows no running turn; the close waits ${Math.round(quietMs / 1000)} s of quiet on it`);
+          quiet = setTimeout(() => void read(), quietMs - idleMs);
+        } else if (r.atRest) quiet = setTimeout(() => void read(), quietMs - (r.quietMs ?? 0));
         else if (r.quietMs === undefined && ended(readTail(log))) quiet = setTimeout(() => void read(), quietMs);
-        else if (!busy) say(`CLOSE_WAIT_BUSY ${lane.key}: ${r.why}`);
+        if (!r.atRest && !busy) say(`CLOSE_WAIT_BUSY ${lane.key}: ${r.why}`);
         busy = !r.atRest;
       } while (again && !settled);
       reading = false;

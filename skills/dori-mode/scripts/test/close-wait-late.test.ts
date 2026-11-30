@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claimDone, closeLane, watchTick } from "../src/done-flow.ts";
 import { type Lane, statusOf } from "../src/registry.ts";
 import { sessionDirFor } from "../src/session-id.ts";
 import { depsFor, fakeClock, newWorld, withState, type World } from "./fakes.ts";
 
-// What happens between the close's last wait and its teardown (review 4 of #542): a turn begun while it posts in the
-// thread is not cut, a lane that joined the thread meanwhile keeps it open, and the watcher's last wait is short.
+// What happens between the close's last wait and its teardown (reviews 4 and 5 of #542): a turn begun during the Done
+// check is not cut, what the close read before the lock (the thread, its holders) is read again, the revived pane is
+// closed first, a conversation the screen alone shows is waited for by its screen's quiet, and the watcher waits short.
 
 const T0 = Date.parse("2026-01-01T12:00:00.000Z");
 const SESSION = "0b4c9f2e-1111-4222-8333-944455556666";
@@ -21,12 +22,32 @@ const deps = (ms = T0) => depsFor(world, fakeClock(ms), state.dir, { sessionsDir
 const closedVia = () => world.calls.filter((c) => c[0] === "herdr" && (c[1] === "pane" || c[1] === "tab") && c[2] === "close");
 const entry = (message: Record<string, unknown>, at = Date.now()) => `${JSON.stringify({ type: "message", timestamp: new Date(at).toISOString(), message })}\n`;
 const toolUse = entry({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "eval" }] });
-const oldAnswer = () => entry({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] }, Date.now() - 120_000);
+const answerAt = (at = Date.now()) => entry({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] }, at);
+const oldAnswer = () => answerAt(Date.now() - 120_000);
+const followUp = () => `${JSON.stringify({ type: "custom_message", customType: "senpi.todo-owed", timestamp: new Date().toISOString(), content: "todo owed" })}\n`;
+const BUSY = "⠋ Working... (esc to interrupt)\n────────\n❯ \n────────";
+const IDLE = "────────\n❯ \n────────";
 const QUIET = 200;
 // the registry of d, with act run once at the read that matches nth (counted from 0)
 const onRead = (d: ReturnType<typeof deps>, nth: number, act: () => void | Promise<void>): ReturnType<typeof deps>["registry"] => {
   let reads = 0;
   return new Proxy(d.registry, { get: (t, p) => p === "read" ? async (key: string) => { if (reads++ === nth) await act(); return t.read(key); } : (Reflect.get(t, p) as unknown) instanceof Function ? (Reflect.get(t, p) as (...a: unknown[]) => unknown).bind(t) : Reflect.get(t, p) });
+};
+// resolves once the watch log holds a line matching re (subscribed before the act that writes it; bounded)
+const logLine = (re: RegExp, ms = 5_000): Promise<string> => {
+  const file = deps().config.watchLog;
+  if (!existsSync(file)) writeFileSync(file, "");
+  return new Promise((resolve, reject) => {
+    const hit = () => readFileSync(file, "utf8").split("\n").find((l) => re.test(l));
+    const w = watch(file, () => {
+      const line = hit();
+      if (line) finish(() => resolve(line));
+    });
+    const timer = setTimeout(() => finish(() => reject(new Error(`no watch-log line ${re} in ${ms} ms`))), ms);
+    const finish = (f: () => void) => { w.close(); clearTimeout(timer); f(); };
+    const line = hit();
+    if (line) finish(() => resolve(line));
+  });
 };
 
 beforeEach(async () => {
@@ -40,22 +61,20 @@ beforeEach(async () => {
 });
 afterEach(() => state.done());
 
-test("a turn begun while the close posts in the thread is not cut: CLOSE_WAITING_LANE, and the next close posts no second summary", async () => {
+test("a turn begun during the Done check under the lock is not cut: CLOSE_WAITING_LANE, nothing posted", async () => {
   const posts: string[] = [];
-  const d = { ...deps(), postInThread: async (_thread: string, text: string) => { posts.push(text); appendFileSync(log, toolUse); }, markThreadDone: async () => {} };
-  const r = await closeLane(d, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  const d = deps();
+  // the last wait reads the record first: the Done line changes right then, so the close checks it again under the lock
+  const registry = onRead(d, 0, () => d.registry.write({ ...lane, done: "merged acme/app#2" }));
+  const run: typeof d.run = async (argv, opts) => {
+    if (argv[0] === "gh" && argv.includes("2")) appendFileSync(log, toolUse);
+    return d.run(argv, opts);
+  };
+  const r = await closeLane({ ...d, run, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: its last tool call has not been answered yet; nothing was closed/);
+  expect(posts).toEqual([]);
   expect(closedVia()).toHaveLength(0);
-  const kept = (await deps().registry.read(lane.key))!;
-  expect(statusOf(kept)).toBe("working");
-  expect(kept.claim?.posted).toBeTruthy();
-  appendFileSync(log, oldAnswer());
-  const again = await closeLane(d, kept, "closed by the lead", undefined, undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
-  expect(again.closed).toBe(true);
-  expect(again.lines).toContainEqual(expect.stringMatching(/^CLOSE_SUMMARY_SKIPPED talk-lane/));
-  expect(posts).toEqual(["Done: merged."]);
-  expect(closedVia().length).toBeGreaterThan(0);
 });
 
 test("a lane that joins the thread while the close waits keeps the thread open: the summary is a reply, the thread not marked done", async () => {
@@ -68,6 +87,55 @@ test("a lane that joins the thread while the close waits keeps the thread open: 
   expect(r.closed).toBe(true);
   expect(marked).toBe(0);
   expect(posts).toEqual(["talk: Done: merged."]);
+});
+
+test("a thread changed while the close waits refuses the close: nothing posted in either thread, nothing closed", async () => {
+  const posts: string[] = [];
+  const d = deps();
+  // the record is read before the last wait, then under the lock: the thread changes between the two
+  const registry = onRead(d, 1, () => d.registry.write({ ...lane, thread: "discord:1566844859174756999" }));
+  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_THREAD_CHANGED talk-lane: /);
+  expect(posts).toEqual([]);
+  expect(closedVia()).toHaveLength(0);
+});
+
+test("a lane a revive moved is closed at its new pane first, before the old pane and its worktrees", async () => {
+  const d = deps();
+  const session = "1c5d0a3f-2222-4333-8444-a55566667777";
+  writeFileSync(join(sessionDirFor(join(state.dir, "sessions"), "/repo"), `2026-01-01T11-30-00-000Z_${session}.jsonl`), `${JSON.stringify({ type: "session", id: session })}\n${oldAnswer()}`);
+  const registry = onRead(d, 0, () => d.registry.write({ ...lane, thread: "none", pane: "w:p2", session }));
+  const r = await closeLane({ ...d, registry }, { ...lane, thread: "none" }, "closed by the lead", undefined, undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  expect(r.closed).toBe(true);
+  const at = (p: (c: readonly string[]) => boolean) => world.calls.findIndex(p);
+  const revived = at((c) => c[0] === "herdr" && c.includes("close") && c.some((a) => a.endsWith("p2")));
+  expect(revived).toBeGreaterThanOrEqual(0);
+  expect(revived).toBeLessThan(at((c) => c[0] === "git" && c.includes("worktree")));
+});
+
+test("a conversation the screen alone shows (/new) is closed only after its screen stayed quiet, not at once by the old log's quiet", async () => {
+  const nowLog = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), "2026-01-01T11-45-00-000Z_2d6e1b40-3333-4444-8555-b66677778888.jsonl");
+  writeFileSync(nowLog, `${JSON.stringify({ type: "session", id: "2d6e1b40-3333-4444-8555-b66677778888" })}\n`);
+  world.screens[lane.pane!] = BUSY;
+  const quiet = 1_500;
+  const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
+  const closing = closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: quiet, waitMs: 30_000, lastWaitMs: 30_000 });
+  await waiting;
+  const idle = logLine(/CLOSE_WAIT_QUIET talk-lane/);
+  world.screens[lane.pane!] = IDLE;
+  appendFileSync(nowLog, answerAt());
+  await idle;
+  // the follow-up senpi injects right after that answer: the screen shows the next turn
+  const busy = logLine(/CLOSE_WAIT_BUSY talk-lane/);
+  world.screens[lane.pane!] = BUSY;
+  appendFileSync(nowLog, followUp());
+  await busy;
+  expect(closedVia()).toHaveLength(0);
+  world.screens[lane.pane!] = IDLE;
+  appendFileSync(nowLog, answerAt());
+  const r = await closing;
+  expect(r.closed).toBe(true);
 });
 
 test("the watcher's last wait is as short as its first: a turn begun after the first wait leaves the close to the next pass", async () => {

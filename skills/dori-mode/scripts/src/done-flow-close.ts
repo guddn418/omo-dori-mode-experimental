@@ -35,9 +35,10 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
 // CLOSE_WAITING_LANE, nothing changed; force (dori close --force) cuts it. Right before it posts in the thread and closes
 // the session it waits once more, for a turn begun meanwhile, up to CLOSE_WAIT_MS, and a turn still running there
 // refuses it the same way, nothing posted (the challenge after review 3 of #542). That last one watches the pane and
-// session the record holds then: a revive may have moved the lane. The lane is read once more right before the post and
-// right before teardown: a turn begun during the Done check, the post or the cost reading refuses the close too, not cut;
-// refused after its post, the summary is marked posted on the record so the next close posts no second one (review 4).
+// session the record holds then: a revive may have moved the lane. The lane is read once more right before the post: a
+// turn begun during the Done check refuses the close too, not cut (review 4). A turn begun in the seconds the post and the
+// cost reading take is not seen: a check after them would refuse a close whose thread is already marked done and whose
+// cost is recorded (review 5 of #542), a boundary written in references/scripts.md.
 // lastWaitMs: the bound of that last wait (CLOSE_WAIT_MS).
 export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number; readonly lastWaitMs?: number };
 
@@ -122,7 +123,7 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
     const r = await laneRest(deps, l);
     return !r.atRest || (r.quietMs ?? Number.POSITIVE_INFINITY) < quietMs ? r.why : undefined;
   };
-  const waiting = (why: string, extra = ""): string[] => [...lines, ...warnings, `CLOSE_WAITING_LANE ${lane.key}: ${why}; nothing was closed${extra}. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`];
+  const waiting = (why: string): string[] => [...lines, ...warnings, `CLOSE_WAITING_LANE ${lane.key}: ${why}; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`];
   let late: Awaited<ReturnType<typeof waitLaneRest>> | undefined;
   // what ends the close under the lock: torn down, waited for again, or refused (a Done signal gone, another close)
   let outcome: { readonly closed: boolean; readonly lines: string[] } | undefined;
@@ -142,6 +143,12 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
     }
     // the record as it is right before teardown: its Done checked again, its cost read after the last wait (review 3 of #542)
     const current = fresh ?? lane;
+    // the summary and its dedupe were prepared before the last wait: a dori set-thread during it refuses the close rather
+    // than post in the old thread and record the new one (review 5 of #542)
+    if (fresh && fresh.thread !== target.thread) {
+      outcome = { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${target.thread} to ${fresh.thread} while the close waited; nothing was posted or closed. Close it again`] };
+      return true;
+    }
     if (!opts.force && (late?.waited || current.done !== lane.done)) {
       const again = await verifyDone(deps, current);
       if (!again.checks) {
@@ -176,12 +183,10 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
       }
       lines.push(`COST ${lane.key} not recorded: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
-    const after = await busyNow(current);
-    if (after) {
-      if (threadText) await deps.registry.patch(lane.key, { claim: { ...(current.claim ?? { at, evidence: note }), posted: `close summary ${at}` } });
-      outcome = { closed: false, lines: waiting(after, threadText ? " (its summary is posted: the next close posts no second one)" : "") };
-      return true;
-    }
+    // the pane the lane runs in now is closed first, right after its last read; the old pane and the worktrees after it
+    // (review 5 of #542)
+    const moved = fresh?.pane && fresh.pane !== lane.pane ? fresh : undefined;
+    if (moved) await closeRuntime(moved);
   await closeRuntime(lane);
   for (const wt of (await discoverWorktrees(lane, deps.run, [deps.config.defaultCwd])).filter(exists)) {
     const r = await deps.run(["git", "-C", root, "worktree", "remove", wt]);
@@ -189,8 +194,6 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
   }
   const scratch = scratchLeft(lane.key);
   if (scratch) warnings.push(scratch);
-    const moved = fresh?.pane && fresh.pane !== lane.pane ? fresh : undefined;
-    if (moved) await closeRuntime(moved);
     await deps.registry.write(withStatus(moved ? { ...current, pane: moved.pane, tab: moved.tab } : current, "closed", note, at, { closedAt: at, receipt }));
     return true;
     });
