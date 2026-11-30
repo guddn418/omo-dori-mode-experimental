@@ -4,6 +4,7 @@ import { captureTmux, paneLife, QUESTION_MARK } from "./aoe.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
 import { isHerdrPane } from "./herdr.ts";
 import { paneGoneForSure } from "./lane-revive.ts";
+import { CHILD_ROW } from "./runtime/herdr/probe.ts";
 import type { Lane } from "./registry.ts";
 import { sessionFile } from "./rollover.ts";
 import { sessionDirFor } from "./session-id.ts";
@@ -97,12 +98,13 @@ const goneForSure = async (deps: FlowDeps, pane: string): Promise<boolean> => {
 };
 
 // At rest on screen takes proof too (review 11 of #542): omo's ❯ input line at the bottom (a few status lines may follow,
-// as in hc-pane.ts idleInputBox), no running-turn mark and no open question. A permission dialog replaces that line
+// as in hc-pane.ts idleInputBox; a running child task's spinner row is not one, runtime/herdr/probe.ts CHILD_ROW, review
+// 12), no running-turn mark and no open question. A permission dialog replaces that line
 // (senpi's selector has none) and an unreadable screen shows nothing: either counts as busy unless the pane is gone for sure.
 const restingScreen = (screen: string): boolean => {
   const lines = screen.replace(/\n+$/, "").split("\n");
   const box = lines.findLastIndex((l) => l.trimStart().startsWith("❯"));
-  return box >= 0 && lines.length - 1 - box <= 4 && !turnRunning(screen) && !QUESTION_MARK.test(screen);
+  return box >= 0 && lines.slice(box + 1).filter((l) => !CHILD_ROW.test(l)).length <= 4 && !turnRunning(screen) && !QUESTION_MARK.test(screen);
 };
 // why the screen shows the lane busy, else undefined
 const screenBusy = async (deps: FlowDeps, pane: string): Promise<string | undefined> => {

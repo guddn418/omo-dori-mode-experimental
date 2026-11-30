@@ -1,0 +1,42 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { closeLane } from "../src/done-flow.ts";
+import type { Lane } from "../src/registry.ts";
+import { sessionDirFor } from "../src/session-id.ts";
+import { depsFor, fakeClock, newWorld, withState, type World } from "./fakes.ts";
+
+// What a close reads as an idle screen (review 12 of #542): omo's idle input box with running child tasks under it is at
+// rest, since their spinner rows do not push the box up (runtime/herdr/probe.ts CHILD_ROW, upstream #263).
+
+const T0 = Date.parse("2026-01-01T12:00:00.000Z");
+const SESSION = "0b4c9f2e-1111-4222-8333-944455556666";
+const lane: Lane = { key: "talk-lane", title: "talk", thread: "none", pane: "w:p1", brief: "/briefs/talk.md", done: "merged acme/app#1", cwd: "/repo", session: SESSION, openedAt: new Date(T0 - 3_600_000).toISOString() };
+const rule = "─".repeat(40);
+// the idle screen of runtime-herdr-screen.test.ts: the box, two child-task rows, two footer lines
+const CHILDREN = ["done.", "", rule, "❯", rule, " ⠇ child one · running", " ⠸ child two · running", "~/repo • main", "(OmO) Pursuing goal"].join("\n");
+
+let state: ReturnType<typeof withState>;
+let world: World;
+const deps = () => depsFor(world, fakeClock(T0), state.dir, { sessionsDir: join(state.dir, "sessions") });
+
+beforeEach(() => {
+  state = withState();
+  world = newWorld();
+  const dir = sessionDirFor(join(state.dir, "sessions"), "/repo");
+  mkdirSync(dir, { recursive: true });
+  const answer = { type: "message", timestamp: new Date(Date.now() - 120_000).toISOString(), message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } };
+  writeFileSync(join(dir, `2026-01-01T11-00-00-000Z_${SESSION}.jsonl`), `${JSON.stringify({ type: "session", id: SESSION })}\n${JSON.stringify(answer)}\n`);
+});
+afterEach(() => state.done());
+
+test.each([
+  ["whose log shows its turn ended", lane],
+  ["with no session log", { ...lane, session: undefined }],
+])("a lane %s at omo's idle input box with child-task rows under it closes at once", async (_how, l) => {
+  world.screens[lane.pane!] = CHILDREN;
+  await deps().registry.write(l);
+  const r = await closeLane(deps(), l, "closed by the lead", undefined, undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
+  expect(r.lines.at(-1)).toMatch(/^CLOSED talk-lane /);
+  expect(r.closed).toBe(true);
+});
