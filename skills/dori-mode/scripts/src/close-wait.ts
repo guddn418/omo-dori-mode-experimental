@@ -67,13 +67,11 @@ const readTail = (file: string): Tail => {
   }
 };
 
-// The log of the conversation the lane's agent runs now: an in-process /new or /resume moves it off the recorded session
-// until the registry catches up (session-id.ts resolveSession, review 2 of #542); else the recorded session's log.
-const laneLog = async (deps: FlowDeps, lane: Lane): Promise<string | undefined> => {
-  const at = resolve(lane.cwd ?? deps.config.defaultCwd);
-  const live = lane.pane ? await paneSessionFile(deps.run, deps.config.sessionsDir, lane.pane, at, undefined, deps.config.stateDir).catch(() => undefined) : undefined;
-  if (live) return live.path;
+const ended = (t: Tail): boolean => !t.last || (t.last.type === "message" && t.last.role === "assistant" && t.last.stopReason !== "toolUse");
+
+const recordedLog = (deps: FlowDeps, lane: Lane): string | undefined => {
   if (!lane.session) return undefined;
+  const at = resolve(lane.cwd ?? deps.config.defaultCwd);
   let real = at;
   try {
     real = realpathSync(at);
@@ -85,6 +83,16 @@ const laneLog = async (deps: FlowDeps, lane: Lane): Promise<string | undefined> 
   return undefined;
 };
 
+// The recorded session's log; when that one shows the turn ended, the log of the conversation the pane's agent runs now:
+// an in-process /new or /resume moves it off the recorded session until the registry catches up (session-id.ts
+// resolveSession, review 2 of #542). A recorded log still in its turn is busy either way, so then no process is read.
+const laneLog = async (deps: FlowDeps, lane: Lane): Promise<string | undefined> => {
+  const recorded = recordedLog(deps, lane);
+  if (!recorded || !lane.pane || !ended(readTail(recorded))) return recorded;
+  const live = await paneSessionFile(deps.run, deps.config.sessionsDir, lane.pane, resolve(lane.cwd ?? deps.config.defaultCwd), undefined, deps.config.stateDir).catch(() => undefined);
+  return live?.path ?? recorded;
+};
+
 // At rest: the lane's turn ended, read from its session log (the last message is an assistant answer that asks for no
 // tool, and no follow-up was injected after it), so nothing it is writing or running is cut; quietMs is how long the log
 // has been still since. A lane with no log found is read from its screen (omo's busy mark, submit.ts turnRunning); a lane
@@ -93,9 +101,10 @@ const laneLog = async (deps: FlowDeps, lane: Lane): Promise<string | undefined> 
 export const laneRest = async (deps: FlowDeps, lane: Lane, known?: string): Promise<LaneRest> => {
   const log = known ?? (await laneLog(deps, lane));
   if (log) {
-    const { last, at } = readTail(log);
+    const tail = readTail(log);
+    const { last, at } = tail;
     const quietMs = at === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Date.now() - at);
-    if (!last || (last.type === "message" && last.role === "assistant" && last.stopReason !== "toolUse")) return { atRest: true, why: "its turn ended", log, quietMs };
+    if (!last || ended(tail)) return { atRest: true, why: "its turn ended", log, quietMs };
     if (lane.pane && !(await paneLife(deps.run, lane.pane)).live) return { atRest: true, why: "its pane is gone", log, quietMs: Number.POSITIVE_INFINITY };
     const why = last.type === "custom_message" ? `a follow-up was injected (${last.customType ?? "custom"})` : last.role === "assistant" ? "its last tool call has not been answered yet" : "it is writing its answer";
     return { atRest: false, why, log };
