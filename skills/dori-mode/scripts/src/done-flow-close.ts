@@ -1,22 +1,20 @@
 import { existsSync } from "node:fs";
 import { closeAoeSession, isClosedLine } from "./aoe.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
-import { fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
-import { signalIo } from "./done-flow-common.ts";
+import { verifyDone } from "./done-flow-common.ts";
 import { discoverWorktrees } from "./done-flow-worktrees.ts";
 import { hasThread, type Lane, sessionOf, statusOf, withStatus } from "./registry.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { closeSession } from "./sessions.ts";
 import { omoPane } from "./panes.ts";
-import { checkDone } from "./done-signals.ts";
-import { gateMissing } from "./merge-gate.ts";
 import { ownerSummary } from "./close-summary.ts";
 import { CostRecordBusy, laneSessionUsage, Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
-import { isRepeat } from "./send-dedupe.ts";
+import { postCloseThread } from "./done-flow-close-thread.ts";
 import { scratchLeft } from "./scratch.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
+import { CLOSE_QUIET_MS, CLOSE_WAIT_MS, laneRest, waitLaneRest } from "./close-wait.ts";
 
 // note goes into the lane's record. A lane with a work thread closes only with a summary for the owner (summary, else the
 // claim's, else one a model writes from the lane's notes; close-summary.ts), posted there before the thread is marked done
@@ -32,13 +30,39 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
   return rules.map((rule, i) => ({ rule, evidence: evidence.length > 1 ? evidence[i]! : (evidence[0] ?? done) }));
 };
 
-export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = []): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
+// A lane still in its turn (writing its last answer, or a tool call of it running) is not cut off (close-wait.ts): the
+// close waits up to waitMs for the turn to end before it changes anything, and a lane still busy then is refused,
+// CLOSE_WAITING_LANE, nothing changed; force (dori close --force) cuts it. Right before it posts in the thread and closes
+// the session it waits once more, for a turn begun meanwhile, up to CLOSE_WAIT_MS, and a turn still running there
+// refuses it the same way, nothing posted (the challenge after review 3 of #542). That last one watches the pane and
+// session the record holds then: a revive may have moved the lane. The lane is read once more right before the post: a
+// turn begun during the Done check refuses the close too, not cut (review 4). Not covered here (docs/follow-ups.md): a
+// turn begun in the seconds the post and the cost reading take is not seen. main cuts it too and this wait does not widen
+// it; staging the post and the cost is its own design, since the check after them that review 4 added left a half-closed
+// lane (thread marked done, cost recorded; review 5 of #542).
+// lastWaitMs: the bound of that last wait (CLOSE_WAIT_MS).
+export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number; readonly lastWaitMs?: number };
+
+export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
   const exists = deps.exists ?? existsSync;
-  const checks = await checkDone(lane.done, deps.run, signalIo(deps, lane));
-  const lines = checks.map((c) => `SIGNAL ${c.ok ? "OK " : "NOT"} ${c.signal} -> ${c.detail}`);
-  if (checks.some((c) => !c.ok)) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: a Done signal is not live`] };
-  const ungated = await gateMissing(deps, lane.done);
-  if (ungated.length) return { closed: false, lines: [...lines, ...ungated, `REFUSED ${lane.key}: a PR of a gated repo was not merged through dori merge`] };
+  const before = await verifyDone(deps, given);
+  if (!before.checks) return { closed: false, lines: before.lines };
+  let { lane, checks, lines } = { lane: given, checks: before.checks, lines: before.lines };
+  const waitMs = opts.waitMs ?? CLOSE_WAIT_MS;
+  if (!opts.force) {
+    const rest = await waitLaneRest(deps, lane, waitMs, opts.quietMs);
+    if (!rest.atRest) return { closed: false, lines: [...lines, `CLOSE_WAITING_LANE ${lane.key}: ${rest.why} after ${Math.round(rest.waitedMs / 1000)} s; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`] };
+    if (rest.waited) {
+      // a lane changed while the close waited (dori done-set, a signal gone) is read and checked again (review 3 of #542)
+      lane = (await deps.registry.read(lane.key)) ?? lane;
+      // the thread the close was given stays its baseline: a set-thread during this wait refuses it (review 13 of #542)
+      if (lane.thread !== given.thread) return { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${given.thread} to ${lane.thread} while the close waited; nothing was posted or closed. Close it again`] };
+      const after = await verifyDone(deps, lane);
+      if (!after.checks) return { closed: false, lines: after.lines };
+      ({ checks, lines } = after);
+      lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(rest.waitedMs / 1000)} s: ${rest.why}`);
+    }
+  }
   let threadText = "";
   const already = summary?.trim() || !hasThread(lane) ? undefined : (posted ?? lane.claim?.posted);
   if (already) lines.push(`CLOSE_SUMMARY_SKIPPED ${lane.key}: its result is already in the thread (${already}); no second post`);
@@ -48,86 +72,24 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
     threadText = s.text;
     lines.push(`CLOSE_SUMMARY ${lane.key} from ${s.source}`);
   }
-  const notSent = (why: string) => ({ closed: false, lines: [...lines, `CLOSE_SUMMARY_NOT_SENT ${lane.key} ${lane.thread}: ${why.slice(0, 200)}`] });
-  const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 160);
   const cleanup: string[] = [];
   const warnings: string[] = [];
-  const hook = deps.config.hooks.threadDone;
   // A thread another open lane or an open question card still uses stays as it is: this lane's result is posted as a
-  // reply, and the thread is not marked done, renamed or archived. The last lane to close it marks it done.
-  const sharing = hasThread(lane) ? (await deps.registry.open()).filter((l) => l.key !== lane.key && l.thread === lane.thread).map((l) => l.key) : [];
-  const cards = hasThread(lane) ? (deps.openCards?.(lane.thread) ?? []) : [];
-  const standing = hasThread(lane) && lane.thread.startsWith("discord:") && Boolean(deps.standingThread?.(lane.thread));
-  const holders = [
-    ...(sharing.length ? [`open lane ${sharing.join(", ")} uses it too`] : []),
-    ...(cards.length ? [`open card ${cards.join(", ")}`] : []),
-    ...(standing ? ["standing thread"] : []),
-  ];
-  if (already) {
-    if (holders.length) cleanup.push(`thread left open: ${holders.join("; ")}; result already posted (${already})`);
-    else if (deps.markThreadDone && lane.thread.startsWith("discord:")) cleanup.push(`result already posted (${already})`);
-    else {
-      // without a Discord token only the threadDone hook marks a thread done, and it posts a text: posting nothing wins
-      warnings.push(`THREAD_DONE_WARN ${lane.key} ${lane.thread}: result already posted (${already}) and no Discord token to mark the thread done without a post; mark it by hand`);
-      cleanup.push(`result already posted (${already}); thread not marked done`);
-    }
-  } else if (holders.length) {
-    const text = `${lane.title}: ${threadText}`;
-    const reply = deps.config.hooks.threadReply;
-    if (deps.postInThread && lane.thread.startsWith("discord:")) {
-      // straight to Discord, so a waiting (or any) mark stays; the reply hook would mark the thread working
-      const why = await deps.postInThread(lane.thread, text).then(() => "", errText);
-      if (why) return notSent(why);
-      cleanup.push(`thread left open: ${holders.join("; ")}; summary posted`);
-    } else if (reply) {
-      // the closing lane is still open while its hook runs: DORI_CLOSING_LANE tells dori thread reply not to count it as working
-      const r = await deps.run(fill(reply, { thread: lane.thread, text, key: lane.key }), { env: { DORI_CLOSING_LANE: lane.key } });
-      // the summary already the thread's last post (dori thread reply: SEND_DUPLICATE, exit 3) is there: not a failure
-      if (isRepeat(r)) {
-        cleanup.push(`thread left open: ${holders.join("; ")}; summary already the thread's last post`);
-      } else if (r.code !== 0) return notSent(`reply hook failed: ${r.err}`);
-      else cleanup.push(`thread left open: ${holders.join("; ")}; summary posted`);
-    } else return notSent("no Discord token and no threadReply hook: nothing can post in the thread");
-  } else if (deps.postInThread && deps.markThreadDone && hasThread(lane) && lane.thread.startsWith("discord:")) {
-    // straight to Discord, then the done mark and the archive below; the threadDone hook would post a second time
-    const why = await deps.postInThread(lane.thread, threadText).then(() => "", errText);
-    if (why) return notSent(why);
-    cleanup.push("summary posted");
-  } else if (hook && hasThread(lane)) {
-    // the closing lane is still open while its hook runs: DORI_CLOSING_LANE tells dori thread done not to count it as a user
-    const r = await deps.run(fill(hook, { thread: lane.thread, text: threadText, key: lane.key }), { env: { DORI_CLOSING_LANE: lane.key } });
-    if (r.code !== 0) return notSent(`thread hook failed: ${r.err}`);
-    cleanup.push("summary posted, thread marked done");
-  } else if (hasThread(lane)) {
-    return notSent("no Discord token and no threadDone hook: nothing can post in the thread");
-  } else if (hook) {
-    // a missing or broken thread ref would leave the work thread open without a word; say so
-    warnings.push(`THREAD_MISSING ${lane.key} thread=${JSON.stringify(lane.thread ?? null)}; threadDone not run, close the thread by hand or set it with dori set-thread first`);
-    cleanup.push("thread missing: threadDone not run");
-  }
-  if (deps.markThreadDone && !holders.length && hasThread(lane) && lane.thread.startsWith("discord:")) {
-    try {
-      await deps.markThreadDone(lane.thread);
-      cleanup.push("thread set done and archived");
-    } catch (e) {
-      // the lane is finished either way; a thread that could not be renamed is the lead's to fix by hand
-      const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
-      warnings.push(`THREAD_DONE_WARN ${lane.key} ${lane.thread}: ${why}`);
-      cleanup.push(`thread not set done: ${why}`);
-    }
-  }
-  // the lane's cost, recorded once (src/supervision.ts close), after every point that can still refuse the close: a refused
-  // close leaves the lane working, and its later close takes the reading then. A reading or hook that fails is printed and
-  // never keeps a verified lane open.
-  try {
-    const cost = await new Supervision({ stateDir: deps.config.stateDir, run: deps.run, clock: deps.clock, sessionUsage: laneSessionUsage(deps.run, deps.config.sessionsDir) }, deps.config.supervision).close(lane);
-    lines.push(`COST ${lane.key} tokens=${cost.tokens ?? "unknown"} costUsd=${cost.costUsd ?? "unknown"}`);
-  } catch (e) {
-    // Another close (the watcher and a manual close at once) is taking the lane's reading, maybe through its live pane:
-    // this one tears nothing down, so that reading is not lost and the other close finishes the lane.
-    if (e instanceof CostRecordBusy) return { closed: false, lines: [...lines, ...warnings, `CLOSE_IN_PROGRESS ${lane.key}: ${e.message}; the other close finishes the lane`] };
-    lines.push(`COST ${lane.key} not recorded: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
-  }
+  // reply, and the thread is not marked done, renamed or archived. The last lane to close it marks it done. Read under the
+  // lock right before the post: a lane that opened on the thread while the close waited holds it too (review 4 of #542).
+  let holders: string[] = [];
+  let standing = false;
+  const readHolders = async (): Promise<void> => {
+    if (!hasThread(lane)) return;
+    const sharing = (await deps.registry.open()).filter((l) => l.key !== lane.key && l.thread === lane.thread).map((l) => l.key);
+    const cards = deps.openCards?.(lane.thread) ?? [];
+    standing = lane.thread.startsWith("discord:") && Boolean(deps.standingThread?.(lane.thread));
+    holders = [
+      ...(sharing.length ? [`open lane ${sharing.join(", ")} uses it too`] : []),
+      ...(cards.length ? [`open card ${cards.join(", ")}`] : []),
+      ...(standing ? ["standing thread"] : []),
+    ];
+  };
   // an aoe session or a herdr pane is closed by its own backend (the pane id says which; a herdr pane's tab goes only when
   // the pane is all it holds); a lane of another herdr agent keeps the tab/pane close it had
   // upstream sisyphuslabs/dori-superagent#225: capture runtime processes before either close path can orphan them.
@@ -149,11 +111,91 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   };
   const root = lane.cwd ?? deps.config.defaultCwd;
   const at = iso(deps.clock);
-  const receipt = { checks, note, cleanup };
+  let receipt = { checks, note, cleanup };
   // the runtime close and the record take the lane's lifecycle lock together: a revive runs before them (its new pane is
   // read here and closed too) or after them (it finds the lane closed); a revive may have given the lane a new pane since
-  // this close read it, so the record is read again here and that pane closed and recorded (reviews 2 and 16 of #535)
-  await withLaneLifecycle(deps, lane.key, async () => {
+  // this close read it, so the record is read again here and that pane closed and recorded (reviews 2 and 16 of #535).
+  // The last wait watched the pane the record held before the lock: one a revive put there since is waited for in turn
+  // (review 1 of #542), up to three waits, after which a lane still moved or busy refuses the close. A revive holds that
+  // lock from its new pane written until its prompt is typed, so the lane is read once more under the lock: a turn begun
+  // while this close waited for the lock is waited for too (review 2 of #542).
+  const same = (a: Lane, b: Lane | null | undefined): boolean => !b || (a.pane === b.pane && a.session === b.session);
+  const quietMs = opts.quietMs ?? CLOSE_QUIET_MS;
+  const busyNow = async (l: Lane): Promise<string | undefined> => {
+    if (opts.force) return undefined;
+    const r = await laneRest(deps, l);
+    return !r.atRest || (r.quietMs ?? Number.POSITIVE_INFINITY) < quietMs ? r.why : undefined;
+  };
+  const waiting = (why: string): string[] => [...lines, ...warnings, `CLOSE_WAITING_LANE ${lane.key}: ${why}; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`];
+  let late: Awaited<ReturnType<typeof waitLaneRest>> | undefined;
+  // any last wait that waited, kept across a revive's retry: its Done is checked again even if the retry is quiet at once
+  let waitedAny = false;
+  // what ends the close under the lock: torn down, waited for again, or refused (a Done signal gone, another close)
+  let outcome: { readonly closed: boolean; readonly lines: string[] } | undefined;
+  for (let tries = 0, closed = false; !closed; tries++) {
+    const target = (await deps.registry.read(lane.key)) ?? lane;
+    late = opts.force ? undefined : await waitLaneRest(deps, target, opts.lastWaitMs ?? CLOSE_WAIT_MS, quietMs);
+    waitedAny ||= Boolean(late?.waited);
+    closed = await withLaneLifecycle(deps, lane.key, async () => {
+    const fresh = await deps.registry.read(lane.key);
+    if (!opts.force) {
+      const moved = !same(target, fresh);
+      const now = moved ? { atRest: false, why: "a revive moved it while the close waited" } : late?.atRest ? await laneRest(deps, fresh ?? lane) : late;
+      if (now && (!now.atRest || (now.quietMs ?? Number.POSITIVE_INFINITY) < quietMs)) {
+        if (tries < 2 && (moved || late?.atRest)) return false;
+        outcome = { closed: false, lines: [...lines, `CLOSE_WAITING_LANE ${lane.key}: ${now.why}${late ? ` after ${Math.round(late.waitedMs / 1000)} s` : ""}; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`] };
+        return true;
+      }
+    }
+    // the record as it is right before teardown: its Done checked again, its cost read after the last wait (review 3 of #542)
+    const current = fresh ?? lane;
+    if (!opts.force && (waitedAny || current.done !== lane.done)) {
+      const again = await verifyDone(deps, current);
+      if (!again.checks) {
+        outcome = { closed: false, lines: [...lines, ...again.lines] };
+        return true;
+      }
+      receipt = { ...receipt, checks: again.checks };
+    }
+    const before = await busyNow(current);
+    if (before) {
+      outcome = { closed: false, lines: waiting(before) };
+      return true;
+    }
+    // the summary and its dedupe were made for lane.thread: the record is read again right before the post, and a dori
+    // set-thread since (while the summary was written, during a wait, across a revive's retry) refuses the close rather than
+    // post in the old thread and record the new one (reviews 5 and 9 of #542). set-thread takes no lane lock: one in the
+    // moment between this read and the post is not caught (docs/follow-ups.md).
+    const now = await deps.registry.read(lane.key);
+    if (now && now.thread !== lane.thread) {
+      outcome = { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${lane.thread} to ${now.thread} while the close ran; nothing was posted or closed. Close it again`] };
+      return true;
+    }
+    await readHolders();
+    const notSent = await postCloseThread(deps, lane, already, threadText, holders, cleanup, warnings);
+    if (notSent !== undefined) {
+      outcome = { closed: false, lines: [...lines, ...warnings, `CLOSE_SUMMARY_NOT_SENT ${lane.key} ${lane.thread}: ${notSent.slice(0, 200)}`] };
+      return true;
+    }
+    // the lane's cost, recorded once (src/supervision.ts close), after every point that can still refuse the close: a
+    // refused close leaves the lane working, and its later close takes the reading then. A reading or hook that fails is
+    // printed and never keeps a verified lane open.
+    try {
+      const cost = await new Supervision({ stateDir: deps.config.stateDir, run: deps.run, clock: deps.clock, sessionUsage: laneSessionUsage(deps.run, deps.config.sessionsDir) }, deps.config.supervision).close(current);
+      lines.push(`COST ${lane.key} tokens=${cost.tokens ?? "unknown"} costUsd=${cost.costUsd ?? "unknown"}`);
+    } catch (e) {
+      // Another close (the watcher and a manual close at once) is taking the lane's reading, maybe through its live pane:
+      // this one tears nothing down, so that reading is not lost and the other close finishes the lane.
+      if (e instanceof CostRecordBusy) {
+        outcome = { closed: false, lines: [...lines, ...warnings, `CLOSE_IN_PROGRESS ${lane.key}: ${e.message}; the other close finishes the lane`] };
+        return true;
+      }
+      lines.push(`COST ${lane.key} not recorded: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    }
+    // the pane the lane runs in now is closed first, right after its last read; the old pane and the worktrees after it
+    // (review 5 of #542)
+    const moved = fresh?.pane && fresh.pane !== lane.pane ? fresh : undefined;
+    if (moved) await closeRuntime(moved);
   await closeRuntime(lane);
   for (const wt of (await discoverWorktrees(lane, deps.run, [deps.config.defaultCwd])).filter(exists)) {
     const r = await deps.run(["git", "-C", root, "worktree", "remove", wt]);
@@ -161,11 +203,12 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   }
   const scratch = scratchLeft(lane.key);
   if (scratch) warnings.push(scratch);
-    const fresh = await deps.registry.read(lane.key);
-    const moved = fresh?.pane && fresh.pane !== lane.pane ? fresh : undefined;
-    if (moved) await closeRuntime(moved);
-    await deps.registry.write(withStatus(moved ? { ...lane, pane: moved.pane, tab: moved.tab } : lane, "closed", note, at, { closedAt: at, receipt }));
-  });
+    await deps.registry.write(withStatus(moved ? { ...current, pane: moved.pane, tab: moved.tab } : current, "closed", note, at, { closedAt: at, receipt }));
+    return true;
+    });
+  }
+  if (outcome) return outcome;
+  if (late?.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(late.waitedMs / 1000)} s: ${late.why}`);
   // dori close --lesson (dori-superagent #65): kept only after the close is recorded, and a failure to keep it is a warning
   // that never undoes or blocks the close. Each lesson is kept on its own: one that cannot be kept costs only itself.
   for (const lesson of lessons) {

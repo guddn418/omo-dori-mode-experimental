@@ -75,6 +75,8 @@ export function terminal(over: Partial<FakeTerminal> = {}): FakeTerminal {
     turn: 3,
     foreground: { name: "omo", argv: ["omo"], pid: 4242 },
     labels: {},
+    // what omo at rest draws: its input box (an empty read is a failed one; close-wait.ts, review 9 of #542)
+    screen: "omo\n────────\n❯ \n────────",
     ...over,
   };
 }
