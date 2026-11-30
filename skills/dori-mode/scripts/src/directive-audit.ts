@@ -7,6 +7,7 @@ import { laneSessionFiles, readLeadRelays, type ReportLine } from "./auto-signal
 import { checkReviewers, ChallengeError, reviewers } from "./challenge.ts";
 import { runWithPrompt } from "./config.ts";
 import { enforcerGaps } from "./directive-enforced.ts";
+import { lateLine } from "./directive-late.ts";
 import { APPLIED_HEADING, appliesUnder, appliesWhy, briefGaps, checkedLedger, coveredBy, type Directive, type DirectiveBlock, DirectiveError, directiveText, duplicated, type Gap, GENERATED_SECTION, headingAt, type Ledger, leadGaps, LINK_SOURCE, loadLedger, pickCandidates, scopeContext, unledgered } from "./directives.ts";
 import type { DoriConfig } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
@@ -58,8 +59,8 @@ export const dailyAuditHook = <T>(cfg: Pick<DoriConfig, "directives">, hook: T):
 
 export type Excused = { readonly gap: Gap; readonly line: string };
 
-// A lane's gaps, and the ones that are not its gaps: a directive that entered the ledger after the lane opened (entered:
-// id -> ms, dori directive-audit; DIRECTIVE_LATE) and one the lead typed into the lane in a [LEAD] line after it opened
+// A lane's gaps, and the ones that are not its gaps: a directive not in the ledger when the lane opened (entered: id -> ms,
+// dori directive-audit; lateLine, DIRECTIVE_LATE) and one the lead typed into the lane in a [LEAD] line after it opened
 // (DIRECTIVE_RELAYED). files: the session files to look for the lane's own among (default: laneSessionFiles).
 export const laneGapSplit = async (deps: Pick<FlowDeps, "run" | "config">, lane: Lane, ledger: Ledger, blocks: Readonly<Record<DirectiveBlock, string>>, opts: { readonly entered?: ReadonlyMap<string, number>; readonly files?: readonly string[] | undefined } = {}): Promise<{ readonly gaps: Gap[]; readonly excused: Excused[] }> => {
   if (!ledger.entries.length) return { gaps: [], excused: [] };
@@ -67,7 +68,6 @@ export const laneGapSplit = async (deps: Pick<FlowDeps, "run" | "config">, lane:
   if (!brief) return { gaps: [{ lane: lane.key, id: "-", line: `DIRECTIVE_GAP ${lane.key} -: its brief ${lane.brief} is not there to check` }], excused: [] };
   const repo = await laneRepo(deps, lane.cwd ?? deps.config.defaultCwd);
   const all = [...briefGaps(lane, brief, ledger, repo, blocks), ...leadGaps(lane, ledger)];
-  const opened = Date.parse(lane.openedAt);
   const byId = new Map(ledger.entries.map((e) => [e.id, e] as const));
   const gaps: Gap[] = [];
   const excused: Excused[] = [];
@@ -81,9 +81,9 @@ export const laneGapSplit = async (deps: Pick<FlowDeps, "run" | "config">, lane:
   }
   let relays: ReportLine[] | undefined;
   for (const g of all) {
-    const at = opts.entered?.get(g.id);
-    if (at !== undefined && !Number.isNaN(opened) && at > opened) {
-      excused.push({ gap: g, line: `DIRECTIVE_LATE ${lane.key} ${g.id}: entered the ledger ${new Date(at).toISOString()}, after the lane opened ${lane.openedAt}; not counted` });
+    const late = lateLine(lane, g.id, opts.entered?.get(g.id), byId.get(g.id));
+    if (late) {
+      excused.push({ gap: g, line: late });
       continue;
     }
     relays ??= await laneRelays(deps, lane, opts.files);
