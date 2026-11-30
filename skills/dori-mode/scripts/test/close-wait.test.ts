@@ -150,7 +150,6 @@ test("a revive that gives the lane a new busy pane while the close runs is waite
   appendFileSync(fresh, answer);
   const r = await closing;
   expect(r.closed).toBe(true);
-  expect(r.lines.some((l) => l.startsWith("CLOSE_CUT_WARN "))).toBe(false);
   expect(closedVia().length).toBeGreaterThan(0);
 });
 
@@ -176,11 +175,9 @@ test("a revive that types its prompt while the close waits for the lane's lock i
   appendFileSync(log, answer);
   const r = await closing;
   expect(r.closed).toBe(true);
-  expect(r.lines.some((l) => l.startsWith("CLOSE_CUT_WARN "))).toBe(false);
 });
 
-// After an in-process /new the new conversation answers before anything names it (no child carries its id yet): its
-// recorded log stays quiet, and only the pane's busy mark shows the turn (real hc lane, qa-drift.log, review 3 of #542).
+// After /new the new conversation answers unnamed: only the pane's busy mark shows it (qa-drift.log, review 3 of #542).
 test("a lane whose agent moved to another conversation in its pane (/new) is waited for while its screen shows the turn, and closes once it ended", async () => {
   appendFileSync(log, oldAnswer());
   const nowLog = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), "2026-01-01T11-45-00-000Z_2d6e1b40-3333-4444-8555-b66677778888.jsonl");
@@ -225,16 +222,21 @@ test("the usage of a turn the last wait waited for is in the lane's cost", async
   expect(r.lines).toContainEqual(expect.stringMatching(/^COST talk-lane tokens=500 /));
 });
 
-test("a turn begun after the first wait and still running at the last bound is closed with CLOSE_CUT_WARN, kept in the receipt", async () => {
+// A normal close never cuts a turn begun right as its last wait reads the record (the challenge after review 3 of #542).
+test("a turn begun after the first wait and still running at the last bound refuses the close: no summary posted, nothing closed", async () => {
   appendFileSync(log, oldAnswer());
   const d = deps();
+  const threaded: Lane = { ...lane, thread: "discord:1566844859174756462" };
+  await d.registry.write(threaded);
   let reads = 0;
-  // the last wait reads the record first: a turn begins right then
+  const posts: string[] = [];
   const registry = new Proxy(d.registry, { get: (t, p) => p === "read" ? async (key: string) => { if (reads++ === 0) appendFileSync(log, toolUse); return t.read(key); } : (Reflect.get(t, p) as unknown) instanceof Function ? (Reflect.get(t, p) as (...a: unknown[]) => unknown).bind(t) : Reflect.get(t, p) });
-  const r = await closeLane({ ...d, registry }, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
-  expect(r.closed).toBe(true);
-  expect(r.lines).toContainEqual(expect.stringMatching(/^CLOSE_CUT_WARN talk-lane: its last tool call has not been answered yet after \d+ s/));
-  expect(((await deps().registry.read(lane.key))?.receipt as { readonly cleanup?: readonly string[] } | undefined)?.cleanup).toContainEqual(expect.stringMatching(/^cut off: its last tool call/));
+  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, threaded, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: its last tool call has not been answered yet after \d+ s; nothing was closed/);
+  expect(posts).toEqual([]);
+  expect(closedVia()).toHaveLength(0);
+  expect(statusOf((await deps().registry.read(lane.key))!)).toBe("working");
 });
 
 test("the watcher does not settle a claimed lane while its turn runs, and does once it ended", async () => {
