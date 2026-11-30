@@ -167,19 +167,28 @@ test("a conversation the screen alone shows that goes idle just before the bound
   expect(closedVia()).toHaveLength(0);
 });
 
-// a probe that fails is no proof of rest (reviews 8 to 10 of #542): only a pane gone for sure skips the wait
+// a probe that fails, or a screen with no idle input box, is no proof of rest (reviews 8 to 11 of #542): only a pane gone
+// for sure skips the wait. ASK and ALLOW are what omo draws for an open question and a permission dialog (no ❯ line).
 const failing = (pick: (a: readonly string[]) => boolean, out = "") => (d: ReturnType<typeof deps>): typeof d.run => async (argv, opts) => (pick(argv) ? { code: 1, out, err: "probe failed" } : d.run(argv, opts));
+const asIs = (d: ReturnType<typeof deps>): typeof d.run => d.run;
+const ASK = " Ask user · 2m\n dori-qa: pick A or B?\n → 1. A\n Submit (0/1 answered) — Enter advances";
+const ALLOW = "─────\nPermission required: external_directory\n→ Allow once\n  Always\n  Reject\n─────\n(OmO) watching 6";
 test.each([
-  ["herdr pane process-info", true, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "process-info")],
-  ["herdr pane get", true, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "get")],
-  ["herdr pane read that prints its error", false, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "read", '{"error":{"code":"server_error"}}')],
-  ["herdr pane read that prints nothing", false, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "read")],
-  ["tmux has-session", true, "aoe_talk_lane", failing((a) => a[0] === "tmux" && a[1] === "has-session")],
-] as const)("a failed %s is no proof of rest: the close refuses and cuts nothing", async (_probe, inTool, pane, run) => {
+  ["a failed herdr pane process-info", true, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "process-info"), "", false],
+  ["a failed herdr pane get", true, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "get"), "", false],
+  ["a failed herdr pane read that prints its error", false, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "read", '{"error":{"code":"server_error"}}'), "", false],
+  ["a failed herdr pane read that prints nothing", false, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "read"), "", false],
+  ["a failed tmux has-session", true, "aoe_talk_lane", failing((a) => a[0] === "tmux" && a[1] === "has-session"), "", false],
+  ["an open question over an old ended log", false, "w:p1", asIs, ASK, false],
+  ["a permission dialog over an old ended log", false, "w:p1", asIs, ALLOW, false],
+  ["a permission dialog in a lane with no session log", false, "w:p1", asIs, ALLOW, true],
+] as const)("%s is no proof of rest: the close refuses and cuts nothing", async (_probe, inTool, pane, run, screen, noLog) => {
   if (inTool) appendFileSync(log, toolUse);
+  if (screen) world.screens[pane] = screen;
   const d = deps();
-  await d.registry.write({ ...lane, pane });
-  const r = await closeLane({ ...d, run: run(d), postInThread: async () => {}, markThreadDone: async () => {} }, { ...lane, pane }, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
+  const l: Lane = { ...lane, pane, ...(noLog ? { session: undefined } : {}) };
+  await d.registry.write(l);
+  const r = await closeLane({ ...d, run: run(d), postInThread: async () => {}, markThreadDone: async () => {} }, l, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
   expect(world.calls.filter((c) => c.includes("close") || c.includes("kill-session"))).toHaveLength(0);

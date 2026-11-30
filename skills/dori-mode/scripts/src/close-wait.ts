@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, realpathSync, statSync, watch } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { captureTmux, paneLife } from "./aoe.ts";
+import { captureTmux, paneLife, QUESTION_MARK } from "./aoe.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
 import { isHerdrPane } from "./herdr.ts";
 import { paneGoneForSure } from "./lane-revive.ts";
@@ -96,11 +96,19 @@ const goneForSure = async (deps: FlowDeps, pane: string): Promise<boolean> => {
   return !life.live && life.how === "dead" && life.status >= 0;
 };
 
-// a screen that cannot be read (nothing comes back, never omo's own screen) counts as a running turn unless the pane is
-// gone for sure
-const screenBusy = async (deps: FlowDeps, pane: string): Promise<boolean> => {
+// At rest on screen takes proof too (review 11 of #542): omo's ❯ input line at the bottom (a few status lines may follow,
+// as in hc-pane.ts idleInputBox), no running-turn mark and no open question. A permission dialog replaces that line
+// (senpi's selector has none) and an unreadable screen shows nothing: either counts as busy unless the pane is gone for sure.
+const restingScreen = (screen: string): boolean => {
+  const lines = screen.replace(/\n+$/, "").split("\n");
+  const box = lines.findLastIndex((l) => l.trimStart().startsWith("❯"));
+  return box >= 0 && lines.length - 1 - box <= 4 && !turnRunning(screen) && !QUESTION_MARK.test(screen);
+};
+// why the screen shows the lane busy, else undefined
+const screenBusy = async (deps: FlowDeps, pane: string): Promise<string | undefined> => {
   const screen = await captureTmux(deps.run, pane).catch(() => "");
-  return screen.trim() ? turnRunning(screen) : !(await goneForSure(deps, pane));
+  if (restingScreen(screen) || (await goneForSure(deps, pane))) return undefined;
+  return turnRunning(screen) ? "its screen shows a running turn" : "its screen shows no idle input box (a question or dialog open, or nothing readable)";
 };
 
 // At rest: the lane's turn ended, read from its session log (the last message is an assistant answer that asks for no
@@ -124,7 +132,8 @@ export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> =>
     return { atRest: false, why, log };
   }
   if (!lane.pane) return { atRest: true, why: "it has no pane" };
-  return (await screenBusy(deps, lane.pane)) ? { atRest: false, why: "its screen shows a running turn" } : { atRest: true, why: "its screen shows no running turn" };
+  const busy = await screenBusy(deps, lane.pane);
+  return busy ? { atRest: false, why: busy } : { atRest: true, why: "its screen shows omo's idle input box" };
 };
 
 // Waits up to ms for the lane to be at rest and its log quiet for quietMs: woken by every write to a session log in its
