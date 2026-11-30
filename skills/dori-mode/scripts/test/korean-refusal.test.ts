@@ -11,7 +11,7 @@ import { viaEnvFile, withState } from "./fakes.ts";
 for (const text of ["https://example.com/a/b", "result_final.png", "img_edit_4MP_3x4_PEoff_P1_L0_batch_dcdf96ba_43.zip", "~/outbox/to-yoodori/a.md",
   "skills/dori-mode/SKILL.md", "19:30 KST", "7 PM", "12/01 19:30", "7GB, 5s, 300px", "```\nFinished\n```", "> Finished the work",
   "“Finished the work”", "어느 모델로 할까?\nopus-5.5\ngpt-6.2", "2026-11-30T19:30:00+09:00", "2026-11-30T10:30:00Z", "2026-11-30T10:30:00.123Z",
-  "2026-11-30 19:30+0900"]) {
+  "2026-11-30 19:30+0900", "10:30Z", "10:30:15Z", "10:30+09:00"]) {
   test(`an ordinary owner post is not English prose: ${text}`, () => expect(koreanOwnerProblem(text, "ko-KR")).toBeUndefined());
 }
 for (const text of ["ok", "see result_final.png", "Finished 3 of them", "done at 19:30 KST", "1 bug", "3 new", "2 of 5"]) {
@@ -64,6 +64,42 @@ test("a real thread reply of an attachment whose text is only its file name goes
     expect(posts.map((c: { body: { content?: string }; files?: { name: string }[] }) => [c.body.content, c.files?.map((f) => f.name)])).toEqual([["Dockerfile", ["Dockerfile"]]]);
   } finally { state.done(); }
 });
+
+// review round 4 of #544: overlapping attached names in either order, and a bare UTC clock that only warns about KST
+const sendOwner = (dir: string, args: string[]) => run(viaEnvFile(["env", `DORI_CONFIG=${join(dir, "config.json")}`, `DORI_STATE_DIR=${dir}`, `DORI_ENV_FILE=${join(dir, "test.env")}`,
+  "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=owner", "DORI_DISCORD_PAIR_CHANNEL=pair", `DORI_TEST_HTTP=${join(dir, "http.json")}`,
+  "bun", "--preload", join(import.meta.dir, "discord-cli-fake.ts"), join(import.meta.dir, "../src/cli.ts"), "send", "discord", "--to", "owner", "--no-typing", ...args]));
+for (const [caption, order] of [["Dockerfile.prod", ["Dockerfile", "Dockerfile.prod"]], ["Dockerfile.prod", ["Dockerfile.prod", "Dockerfile"]],
+  ["plan b.png", ["b.png", "plan b.png"]], ["plan b.png", ["plan b.png", "b.png"]]] as const) {
+  test(`a caption naming the longer of two overlapping attachments goes out: ${order.join(" then ")}`, async () => {
+    const state = withState();
+    try {
+      writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir, watchLog: join(state.dir, "watch.log"), discord: { locale: "ko-KR" } }));
+      for (const name of order) writeFileSync(join(state.dir, name), name);
+      const r = await sendOwner(state.dir, ["--text", caption, ...order.flatMap((name) => ["--file", join(state.dir, name)])]);
+      expect([r.code, r.err.includes("OWNER_NOT_KOREAN")]).toEqual([0, false]);
+    } finally { state.done(); }
+  });
+}
+test("attached names are removed only whole: files do and ne leave the caption done refused", async () => {
+  const state = withState();
+  try {
+    writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir, watchLog: join(state.dir, "watch.log"), discord: { locale: "ko-KR" } }));
+    for (const name of ["do", "ne"]) writeFileSync(join(state.dir, name), name);
+    const r = await sendOwner(state.dir, ["--text", "done", "--file", join(state.dir, "do"), "--file", join(state.dir, "ne")]);
+    expect([r.code, r.err.includes("OWNER_NOT_KOREAN send")]).toEqual([2, true]);
+  } finally { state.done(); }
+});
+for (const [text, kst] of [["10:30Z", true], ["10:30Z / 19:30 KST", false]] as const) {
+  test(`a clock-only owner post goes out with KST warning=${kst}: ${text}`, async () => {
+    const state = withState();
+    try {
+      writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir, watchLog: join(state.dir, "watch.log"), discord: { locale: "ko-KR" } }));
+      const r = await sendOwner(state.dir, ["--text", text]);
+      expect([r.code, r.err.includes("OWNER_NOT_KOREAN"), r.err.includes("OWNER_TIME_NOT_KST")]).toEqual([0, false, kst]);
+    } finally { state.done(); }
+  });
+}
 
 for (const [text, locale, pair, refuse] of [["Finished", "ko-KR", false, true], ["끝났어", "ko-KR", false, false], ["Finished", "en-US", false, false], ["Finished", "ko-KR", true, false]] as const) {
   test(`real send without Hangul to the owner is refused=${refuse}, and logged: ${text} ${locale} pair=${pair}`, async () => {

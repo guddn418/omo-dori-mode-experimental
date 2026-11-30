@@ -85,10 +85,13 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
   // no Hangul is refused too (korean-discord: a warning 2026-11-17..2026-12-01 KST with no false alarm, judged on
   // 2026-12-01 06:31 KST by lane ledger-checks-promote and confirmed by the lead; refused from this merge on); a UTC time without KST
   // still only warns (kst-times kept false alarms, ledger-checks-promote REPORT).
-  // An attached file's exact name is not prose either (`Dockerfile`, `result final.png` as the whole caption).
+  // An attached file's exact name is not prose either (`Dockerfile`, `result final.png` as the whole caption): whole
+  // names only, longest first, so `Dockerfile` never eats the start of an attached `Dockerfile.prod`.
+  const withoutNames = (text: string, names: readonly string[]): string => [...names].sort((a, b) => b.length - a.length)
+    .reduce((t, name) => t.replace(new RegExp(`(?<![\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "g"), " "), text);
   const ownerSpeech = async (text: string, what: string, toOwner: () => Promise<boolean>, fileNames: readonly string[] = []): Promise<void> => {
     const problem = ownerSpeechProblem(text, config.discord.locale, config.discord.ownerSpeech);
-    const korean = koreanOwnerProblem(fileNames.reduce((t, name) => t.split(name).join(" "), text), config.discord.locale);
+    const korean = koreanOwnerProblem(withoutNames(text, fileNames), config.discord.locale);
     const time = kstOwnerProblem(text, config.discord.locale);
     if ((problem || korean || time) && await toOwner()) {
       if (time) textWarning(config.watchLog, what, "OWNER_TIME_NOT_KST", "kst-times", time);

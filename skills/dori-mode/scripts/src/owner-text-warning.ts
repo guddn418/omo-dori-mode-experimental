@@ -13,7 +13,7 @@ export const ownerText = (text: string): string => text
 // are file names and paths (a post that only names its attachment), a number with its unit (7GB, 300px, 5s) or a zone
 // or meridiem word (19:30 KST, 7 PM): a short answer made of those is not English prose (lead review of #544).
 export const ownerProse = (text: string): string => ownerText(text)
-  .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?(?!\w)/g, " ")
+  .replace(/(?<!\w)(?:\d{4}-\d{2}-\d{2}[T ])?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?(?!\w)/g, " ")
   .replace(/(?:~|\.{1,2})?(?:\/[\w.-]+)+\/?|\b[\w-]+\/[\w./-]+|\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]{1,8}\b/g, " ")
   .replace(/\b\d+(?:[.,:]\d+)*\s?(?:(?:[KMGT]i?B|B|px|pt|ms|s|sec|min|m|hr|h|d|fps|[kMG]?Hz|[kKMx])\b|%)|\b(?:KST|UTC|GMT|AM|PM)\b/g, " ")
   .replace(/<[@#][!&]?\d+>|(?:\b[\da-f]{7,40}\b)|\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b|\b\d+\b/g, " ");
