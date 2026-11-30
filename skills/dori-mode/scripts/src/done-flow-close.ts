@@ -55,6 +55,8 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
     if (rest.waited) {
       // a lane changed while the close waited (dori done-set, a signal gone) is read and checked again (review 3 of #542)
       lane = (await deps.registry.read(lane.key)) ?? lane;
+      // the thread the close was given stays its baseline: a set-thread during this wait refuses it (review 13 of #542)
+      if (lane.thread !== given.thread) return { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${given.thread} to ${lane.thread} while the close waited; nothing was posted or closed. Close it again`] };
       const after = await verifyDone(deps, lane);
       if (!after.checks) return { closed: false, lines: after.lines };
       ({ checks, lines } = after);

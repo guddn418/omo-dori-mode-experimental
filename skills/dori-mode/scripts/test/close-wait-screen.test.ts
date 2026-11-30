@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { closeLane } from "../src/done-flow.ts";
 import type { Lane } from "../src/registry.ts";
@@ -15,6 +15,10 @@ const lane: Lane = { key: "talk-lane", title: "talk", thread: "none", pane: "w:p
 const rule = "─".repeat(40);
 // the idle screen of runtime-herdr-screen.test.ts: the box, two child-task rows, two footer lines
 const CHILDREN = ["done.", "", rule, "❯", rule, " ⠇ child one · running", " ⠸ child two · running", "~/repo • main", "(OmO) Pursuing goal"].join("\n");
+
+const THREAD = "discord:1566844859174756462";
+const entry = (message: Record<string, unknown>) => `${JSON.stringify({ type: "message", timestamp: new Date().toISOString(), message })}\n`;
+const logFile = () => join(sessionDirFor(join(state.dir, "sessions"), "/repo"), `2026-01-01T11-00-00-000Z_${SESSION}.jsonl`);
 
 let state: ReturnType<typeof withState>;
 let world: World;
@@ -39,4 +43,45 @@ test.each([
   const r = await closeLane(deps(), l, "closed by the lead", undefined, undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
   expect(r.lines.at(-1)).toMatch(/^CLOSED talk-lane /);
   expect(r.closed).toBe(true);
+});
+
+// review 13 of #542: a dori set-thread during the first wait refuses the close too; the result posted was for the old thread
+test("a set-thread during the first busy wait refuses the close: the new thread is not marked done, nothing closed", async () => {
+  const l = { ...lane, thread: THREAD };
+  await deps().registry.write(l);
+  appendFileSync(logFile(), entry({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "eval" }] }));
+  const d = deps();
+  const marked: string[] = [];
+  let moved = false;
+  // the first read of the busy lane's pane: the thread changes and the turn ends, so the close waits and then goes on
+  const run: typeof d.run = async (argv, opts) => {
+    if (!moved && argv[0] === "herdr" && argv[2] === "get") {
+      moved = true;
+      await d.registry.write({ ...l, thread: "discord:1566844859174756999" });
+      appendFileSync(logFile(), entry({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] }));
+    }
+    return d.run(argv, opts);
+  };
+  const r = await closeLane({ ...d, run, postInThread: async () => {}, markThreadDone: async (thread) => void marked.push(thread) }, l, "closed by the lead", undefined, "posted the result", [], { waitMs: 3_000, lastWaitMs: 300, quietMs: 200 });
+  expect(moved).toBe(true);
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_THREAD_CHANGED talk-lane: /);
+  expect(marked).toEqual([]);
+  expect(world.calls.filter((c) => c.includes("close"))).toHaveLength(0);
+});
+
+// review 13 of #542: another herdr agent (agentCommand no omo) draws no omo input box; herdr's own status says if it rests
+test.each([
+  ["idle", true],
+  ["working", false],
+  ["blocked", false],
+])("a lane of another herdr agent that herdr reports %s, with no session log: closed %p", async (status, closes) => {
+  world.screens[lane.pane!] = "claude: all done\n> ";
+  const d = depsFor(world, fakeClock(T0), state.dir, { sessionsDir: join(state.dir, "sessions"), backend: "herdr", agentCommand: ["claude"] });
+  const run: typeof d.run = async (argv, opts) => argv[0] === "herdr" && argv[2] === "get" ? { code: 0, out: JSON.stringify({ result: { pane: { pane_id: argv[3], agent: "claude", agent_status: status } } }), err: "" } : d.run(argv, opts);
+  const l = { ...lane, session: undefined };
+  await d.registry.write(l);
+  const r = await closeLane({ ...d, run }, l, "closed by the lead", undefined, undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
+  expect(r.closed).toBe(closes);
+  expect(r.lines.at(-1)).toMatch(closes ? /^CLOSED talk-lane / : /^CLOSE_WAITING_LANE talk-lane: /);
 });
