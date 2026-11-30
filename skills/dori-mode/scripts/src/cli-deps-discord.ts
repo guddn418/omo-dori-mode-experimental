@@ -82,7 +82,8 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
   };
   // What dori send, thread and ask post for the owner is in the speech this Dori uses with him (close-summary.ts
   // ownerSpeechProblem), refused before anything is sent; the place is looked up only for a text that fails. Prose with
-  // no Hangul is refused too (korean-discord, a warning 2026-11-17..12-01 with no false alarm); a UTC time without KST
+  // no Hangul is refused too (korean-discord: a warning 2026-11-17..2026-12-01 KST with no false alarm, judged on
+  // 2026-12-01 06:31 KST by lane ledger-checks-promote and confirmed by the lead; refused from this merge on); a UTC time without KST
   // still only warns (kst-times kept false alarms, ledger-checks-promote REPORT).
   // An attached file's exact name is not prose either (`Dockerfile`, `result final.png` as the whole caption).
   const ownerSpeech = async (text: string, what: string, toOwner: () => Promise<boolean>, fileNames: readonly string[] = []): Promise<void> => {

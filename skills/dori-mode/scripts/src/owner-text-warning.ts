@@ -15,7 +15,7 @@ export const ownerText = (text: string): string => text
 export const ownerProse = (text: string): string => ownerText(text)
   .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?(?!\w)/g, " ")
   .replace(/(?:~|\.{1,2})?(?:\/[\w.-]+)+\/?|\b[\w-]+\/[\w./-]+|\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]{1,8}\b/g, " ")
-  .replace(/\b\d+(?:[.,:]\d+)*\s?(?:[A-Za-z]{1,3}\b|%)|\b(?:KST|UTC|GMT|AM|PM)\b/g, " ")
+  .replace(/\b\d+(?:[.,:]\d+)*\s?(?:(?:[KMGT]i?B|B|px|pt|ms|s|sec|min|m|hr|h|d|fps|[kMG]?Hz|[kKMx])\b|%)|\b(?:KST|UTC|GMT|AM|PM)\b/g, " ")
   .replace(/<[@#][!&]?\d+>|(?:\b[\da-f]{7,40}\b)|\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b|\b\d+\b/g, " ");
 
 // Warn only for Korean owners, and only when some prose remains but none of it contains Hangul.

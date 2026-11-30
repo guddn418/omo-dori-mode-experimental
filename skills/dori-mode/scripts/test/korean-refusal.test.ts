@@ -14,7 +14,7 @@ for (const text of ["https://example.com/a/b", "result_final.png", "img_edit_4MP
   "2026-11-30 19:30+0900"]) {
   test(`an ordinary owner post is not English prose: ${text}`, () => expect(koreanOwnerProblem(text, "ko-KR")).toBeUndefined());
 }
-for (const text of ["ok", "see result_final.png", "Finished 3 of them", "done at 19:30 KST"]) {
+for (const text of ["ok", "see result_final.png", "Finished 3 of them", "done at 19:30 KST", "1 bug", "3 new", "2 of 5"]) {
   test(`English words around those still count: ${text}`, () => expect(koreanOwnerProblem(text, "ko-KR")).toBe("prose has no Hangul"));
 }
 
@@ -42,6 +42,28 @@ test(`a real send of an attachment whose text is only its file name goes out (re
   } finally { state.done(); }
 });
 }
+
+test("a real thread reply of an attachment whose text is only its file name goes out (review round 3 of #544)", async () => {
+  const state = withState();
+  try {
+    const config = join(state.dir, "config.json");
+    const file = join(state.dir, "Dockerfile");
+    writeFileSync(file, "FROM scratch");
+    writeFileSync(config, JSON.stringify({ stateDir: state.dir, watchLog: join(state.dir, "watch.log"), discord: { locale: "ko-KR" } }));
+    const http = join(state.dir, "http.json");
+    const cli = (text: string, files: string[]) => run(viaEnvFile(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "test.env")}`,
+      "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=owner", "DORI_DISCORD_PAIR_CHANNEL=pair", "DORI_TEST_THREAD_PARENT=owner", `DORI_TEST_HTTP=${http}`,
+      "bun", "--preload", join(import.meta.dir, "discord-cli-fake.ts"), join(import.meta.dir, "../src/cli.ts"),
+      "thread", "reply", "discord:300000000000000003", text, ...files]));
+    const bare = await cli("Dockerfile", []);
+    expect([bare.code, bare.err.includes("OWNER_NOT_KOREAN thread reply")]).toEqual([2, true]);
+    const attached = await cli("Dockerfile", ["--file", file]);
+    expect([attached.code, attached.err.includes("OWNER_NOT_KOREAN")]).toEqual([0, false]);
+    expect(attached.out).toContain("POSTED 900");
+    const posts = JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string; path: string }) => c.method === "POST" && c.path.endsWith("/messages"));
+    expect(posts.map((c: { body: { content?: string }; files?: { name: string }[] }) => [c.body.content, c.files?.map((f) => f.name)])).toEqual([["Dockerfile", ["Dockerfile"]]]);
+  } finally { state.done(); }
+});
 
 for (const [text, locale, pair, refuse] of [["Finished", "ko-KR", false, true], ["끝났어", "ko-KR", false, false], ["Finished", "en-US", false, false], ["Finished", "ko-KR", true, false]] as const) {
   test(`real send without Hangul to the owner is refused=${refuse}, and logged: ${text} ${locale} pair=${pair}`, async () => {
