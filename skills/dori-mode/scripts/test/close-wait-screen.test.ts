@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { closeLane } from "../src/done-flow.ts";
 import type { Lane } from "../src/registry.ts";
 import { sessionDirFor } from "../src/session-id.ts";
+import { terminal } from "./fake-hc.ts";
 import { depsFor, fakeClock, newWorld, withState, type World } from "./fakes.ts";
 
 // What a close reads as an idle screen (review 12 of #542): omo's idle input box with running child tasks under it is at
@@ -70,18 +71,27 @@ test("a set-thread during the first busy wait refuses the close: the new thread 
   expect(world.calls.filter((c) => c.includes("close"))).toHaveLength(0);
 });
 
-// review 13 of #542: another herdr agent (agentCommand no omo) draws no omo input box; herdr's own status says if it rests
+// reviews 13 and 14 of #542: another agent (agentCommand no omo) draws no omo input box; its runtime's own status says if it
+// rests, read from the runtime the pane is on (a herdr call for an hc terminal fails here, as it does for real)
 test.each([
-  ["idle", true],
-  ["working", false],
-  ["blocked", false],
-])("a lane of another herdr agent that herdr reports %s, with no session log: closed %p", async (status, closes) => {
-  world.screens[lane.pane!] = "claude: all done\n> ";
+  ["w:p1", "idle", true],
+  ["w:p1", "working", false],
+  ["w:p1", "blocked", false],
+  ["hc:t7", "idle", true],
+  ["hc:t7", "working", false],
+  ["hc:t7", "blocked", false],
+])("a lane of another agent in %s that its runtime reports %s, with no session log: closed %p", async (pane, status, closes) => {
+  world.screens[pane] = "claude: all done\n> ";
+  world.terminals = { t7: terminal({ status: { state: status, app: "claude" }, foreground: { name: "claude", argv: ["claude"], pid: 4242 }, screen: "claude: all done\n> " }) };
   const d = depsFor(world, fakeClock(T0), state.dir, { sessionsDir: join(state.dir, "sessions"), backend: "herdr", agentCommand: ["claude"] });
-  const run: typeof d.run = async (argv, opts) => argv[0] === "herdr" && argv[2] === "get" ? { code: 0, out: JSON.stringify({ result: { pane: { pane_id: argv[3], agent: "claude", agent_status: status } } }), err: "" } : d.run(argv, opts);
-  const l = { ...lane, session: undefined };
+  const run: typeof d.run = async (argv, opts) => {
+    if (argv[0] === "herdr" && argv.some((x) => x.startsWith("hc:"))) return { code: 1, out: "", err: "herdr: no such pane" };
+    if (argv[0] === "herdr" && argv[2] === "get") return { code: 0, out: JSON.stringify({ result: { pane: { pane_id: argv[3], agent: "claude", agent_status: status } } }), err: "" };
+    return d.run(argv, opts);
+  };
+  const l = { ...lane, pane, session: undefined };
   await d.registry.write(l);
   const r = await closeLane({ ...d, run }, l, "closed by the lead", undefined, undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
-  expect(r.closed).toBe(closes);
   expect(r.lines.at(-1)).toMatch(closes ? /^CLOSED talk-lane / : /^CLOSE_WAITING_LANE talk-lane: /);
+  expect(r.closed).toBe(closes);
 });

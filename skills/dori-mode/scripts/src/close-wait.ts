@@ -2,10 +2,10 @@ import { closeSync, openSync, readSync, realpathSync, statSync, watch } from "no
 import { dirname, resolve } from "node:path";
 import { captureTmux, paneLife, QUESTION_MARK } from "./aoe.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
-import { herdrResult, isHerdrPane } from "./herdr.ts";
+import { isHerdrPane, paneRef, paneRuntime } from "./herdr.ts";
 import { paneGoneForSure } from "./lane-revive.ts";
 import { omoPane } from "./panes.ts";
-import { CHILD_ROW, paneStatus } from "./runtime/herdr/probe.ts";
+import { CHILD_ROW } from "./runtime/herdr/probe.ts";
 import type { Lane } from "./registry.ts";
 import { sessionFile } from "./rollover.ts";
 import { sessionDirFor } from "./session-id.ts";
@@ -107,14 +107,13 @@ const restingScreen = (screen: string): boolean => {
   const box = lines.findLastIndex((l) => l.trimStart().startsWith("❯"));
   return box >= 0 && lines.slice(box + 1).filter((l) => !CHILD_ROW.test(l)).length <= 4 && !turnRunning(screen) && !QUESTION_MARK.test(screen);
 };
-// why the screen shows the lane busy, else undefined. Another herdr agent (panes.ts omoPane) draws no omo input box:
-// herdr's own status for it says whether it rests, idle or done; anything else, or no answer, is busy unless the pane is
-// gone for sure (review 13 of #542).
+// why the screen shows the lane busy, else undefined. Another agent (panes.ts omoPane) draws no omo input box: the
+// status the pane's own runtime reports (herdr pane get, hc get; herdr.ts paneRuntime) says whether it rests, idle or
+// done; anything else, or no answer, is busy unless the pane is gone for sure (reviews 13 and 14 of #542).
 const screenBusy = async (deps: FlowDeps, pane: string): Promise<string | undefined> => {
   if (!omoPane(deps.config, pane)) {
-    const got = (await herdrResult(deps.run, ["pane", "get", pane]))?.["pane"] as Record<string, unknown> | undefined;
-    const status = got ? paneStatus(got) : "unreadable";
-    return status === "idle" || status === "done" || (await goneForSure(deps, pane)) ? undefined : `herdr reports its agent ${status}`;
+    const status = await paneRuntime(deps.run, pane).probe(paneRef(pane)).then((p) => p.status, () => "unreadable");
+    return status === "idle" || status === "done" || (await goneForSure(deps, pane)) ? undefined : `its runtime reports its agent ${status}`;
   }
   const screen = await captureTmux(deps.run, pane).catch(() => "");
   if (restingScreen(screen) || (await goneForSure(deps, pane))) return undefined;
