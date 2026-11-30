@@ -16,15 +16,17 @@ import { reopenedText, signalIo, windowMs } from "./done-flow-common.ts";
 import { unpushedWork } from "./done-flow-worktrees.ts";
 import { closeLane } from "./done-flow-close.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
-import { laneRest } from "./close-wait.ts";
+import { CLOSE_QUIET_MS, laneRest } from "./close-wait.ts";
 
 export * from "./done-flow-state.ts";
 export * from "./done-flow-worktrees.ts";
 export { closeLessons, closeLane } from "./done-flow-close.ts";
 
 const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<string[]> => {
-  // a lane still in its turn is not closed under it (close-wait.ts); the next pass after the turn ended settles it
-  if (!(await laneRest(deps, lane)).atRest) return [];
+  // a lane still in its turn, or whose turn just ended (a follow-up may still come), is not closed under it (close-wait.ts);
+  // a later pass settles it
+  const rest = await laneRest(deps, lane);
+  if (!rest.atRest || (rest.quietMs ?? Number.POSITIVE_INFINITY) < CLOSE_QUIET_MS) return [];
   const blocked = await unpushedWork(deps, lane);
   if (blocked.length) return [await objectDone(deps, lane, blocked)];
   const failing = (await checkDone(lane.done, deps.run, signalIo(deps, lane))).filter((c) => !c.ok).map((c) => `${c.signal} -> ${c.detail}`);
@@ -41,11 +43,21 @@ const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<str
   if (!verified) return [];
   const note = `Done: ${evidence}`;
   // the claim's summary is read by closeLane itself; an explicit summary there would post even when the result is in the thread
-  const result = await closeLane(deps, verified, note);
+  // the watch waits only a short while for a turn begun since the check above: past it the close is left to the next pass
+  const result = await closeLane(deps, verified, note, undefined, undefined, [], { waitMs: CLOSE_QUIET_MS });
   if (!result.closed) {
     // a manual close got there first and finishes the lane: nothing to tell the lane
     const busy = result.lines.find((l) => l.startsWith("CLOSE_IN_PROGRESS "));
     if (busy) return [busy];
+    // the lane's turn runs on (a follow-up came during the checks): its claim stands and the next pass settles it (review 1 of #542)
+    const running = result.lines.find((l) => l.startsWith("CLOSE_WAITING_LANE "));
+    if (running) {
+      await withLaneLifecycle(deps, lane.key, async () => {
+        const fresh = await deps.registry.read(lane.key);
+        if (fresh && statusOf(fresh) === "verified-done") await deps.registry.write(withStatus(fresh, "done-claimed", "its turn ran on: the close is left to the next pass", iso(deps.clock)));
+      });
+      return [running];
+    }
     const current = (await deps.registry.read(lane.key)) ?? verified;
     // no summary, or it did not go out: the lead gets the line, and the lane (still idle in its session) is told how to claim again
     const gate = result.lines.find((l) => l.startsWith("CLOSE_SUMMARY_MISSING ") || l.startsWith("CLOSE_SUMMARY_NOT_SENT "));

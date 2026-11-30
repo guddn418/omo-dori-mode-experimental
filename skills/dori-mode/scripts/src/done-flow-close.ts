@@ -36,7 +36,8 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
 // A lane still in its turn (writing its last answer, or a tool call of it running) is not cut off (close-wait.ts): the
 // close waits up to waitMs for the turn to end before it changes anything, and a lane still busy then is refused,
 // CLOSE_WAITING_LANE, nothing changed; force (dori close --force) cuts it. Right before the session closes it waits once
-// more, for a turn begun meanwhile; past the bound there it closes anyway (the summary is posted), CLOSE_CUT_WARN.
+// more, for a turn begun meanwhile, up to CLOSE_WAIT_MS; past the bound there it closes anyway (the summary is posted),
+// CLOSE_CUT_WARN. That last one watches the pane and session the record holds then: a revive may have moved the lane.
 export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number };
 
 export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
@@ -163,13 +164,19 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   const root = lane.cwd ?? deps.config.defaultCwd;
   const at = iso(deps.clock);
   const receipt = { checks, note, cleanup };
-  const late = opts.force ? undefined : await waitLaneRest(deps, lane, waitMs, opts.quietMs);
-  if (late && !late.atRest) warnings.push(`CLOSE_CUT_WARN ${lane.key}: ${late.why} after ${Math.round(late.waitedMs / 1000)} s; closed anyway, its summary was already posted`);
-  else if (late?.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(late.waitedMs / 1000)} s: ${late.why}`);
   // the runtime close and the record take the lane's lifecycle lock together: a revive runs before them (its new pane is
   // read here and closed too) or after them (it finds the lane closed); a revive may have given the lane a new pane since
-  // this close read it, so the record is read again here and that pane closed and recorded (reviews 2 and 16 of #535)
-  await withLaneLifecycle(deps, lane.key, async () => {
+  // this close read it, so the record is read again here and that pane closed and recorded (reviews 2 and 16 of #535).
+  // The last wait watched the pane the record held before the lock: one a revive put there since is waited for in turn
+  // (review 2 of #542), up to three waits, after which it is closed as it is.
+  const same = (a: Lane, b: Lane | null | undefined): boolean => !b || (a.pane === b.pane && a.session === b.session);
+  let late: Awaited<ReturnType<typeof waitLaneRest>> | undefined;
+  for (let tries = 0, closed = false; !closed; tries++) {
+    const target = (await deps.registry.read(lane.key)) ?? lane;
+    late = opts.force ? undefined : await waitLaneRest(deps, target, CLOSE_WAIT_MS, opts.quietMs);
+    closed = await withLaneLifecycle(deps, lane.key, async () => {
+    const fresh = await deps.registry.read(lane.key);
+    if (!opts.force && tries < 2 && !same(target, fresh)) return false;
   await closeRuntime(lane);
   for (const wt of (await discoverWorktrees(lane, deps.run, [deps.config.defaultCwd])).filter(exists)) {
     const r = await deps.run(["git", "-C", root, "worktree", "remove", wt]);
@@ -177,11 +184,14 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   }
   const scratch = scratchLeft(lane.key);
   if (scratch) warnings.push(scratch);
-    const fresh = await deps.registry.read(lane.key);
     const moved = fresh?.pane && fresh.pane !== lane.pane ? fresh : undefined;
     if (moved) await closeRuntime(moved);
     await deps.registry.write(withStatus(moved ? { ...lane, pane: moved.pane, tab: moved.tab } : lane, "closed", note, at, { closedAt: at, receipt }));
-  });
+    return true;
+    });
+  }
+  if (late && !late.atRest) warnings.push(`CLOSE_CUT_WARN ${lane.key}: ${late.why} after ${Math.round(late.waitedMs / 1000)} s; closed anyway, its summary was already posted`);
+  else if (late?.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(late.waitedMs / 1000)} s: ${late.why}`);
   // dori close --lesson (dori-superagent #65): kept only after the close is recorded, and a failure to keep it is a warning
   // that never undoes or blocks the close. Each lesson is kept on its own: one that cannot be kept costs only itself.
   for (const lesson of lessons) {

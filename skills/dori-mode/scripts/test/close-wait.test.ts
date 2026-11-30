@@ -110,6 +110,49 @@ test("a lane with no session log and a running turn on its screen is refused at 
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: its screen shows a running turn/);
 });
 
+// runs act once, at the first gh pr call of the deps (the Done check): the moment between a check and the close's wait
+const atDoneCheck = (d: ReturnType<typeof deps>, act: () => void | Promise<void>): ReturnType<typeof deps> => {
+  let done = false;
+  return { ...d, run: async (argv, opts) => {
+    if (!done && argv[0] === "gh" && argv[1] === "pr") { done = true; await act(); }
+    return d.run(argv, opts);
+  } };
+};
+
+test("a follow-up injected while the watcher checks a claimed lane defers the close to the next pass, the claim kept", async () => {
+  await claimDone(deps(), lane, "merged acme/app#1");
+  appendFileSync(log, oldAnswer());
+  await watchTick(deps(T0 + 60_000));
+  const out = await watchTick(atDoneCheck(deps(T0 + 6 * 60_000), () => appendFileSync(log, followUp)));
+  expect(out.at(-1)).toStartWith("CLOSE_WAITING_LANE talk-lane");
+  const kept = (await deps().registry.read(lane.key))!;
+  expect(statusOf(kept)).toBe("done-claimed");
+  expect(kept.objection).toBeUndefined();
+  expect(world.calls.some((c) => c.join(" ").includes("[LEAD] not done:"))).toBe(false);
+  expect(closedVia()).toHaveLength(0);
+  appendFileSync(log, oldAnswer());
+  expect((await watchTick(deps(T0 + 7 * 60_000))).at(-1)).toStartWith("LANE_CLOSED talk-lane");
+}, 20_000);
+
+test("a revive that gives the lane a new busy pane while the close runs is waited for before that pane closes", async () => {
+  appendFileSync(log, oldAnswer());
+  const revived = "1c5d0a3f-2222-4333-8444-a55566667777";
+  const fresh = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), `2026-01-01T11-30-00-000Z_${revived}.jsonl`);
+  const d = atDoneCheck(deps(), async () => {
+    writeFileSync(fresh, `${JSON.stringify({ type: "session", id: revived })}\n${toolUse}`);
+    await deps().registry.write({ ...lane, pane: "w:p2", session: revived });
+  });
+  const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
+  const closing = closeLane(d, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  await waiting;
+  expect(closedVia()).toHaveLength(0);
+  appendFileSync(fresh, answer);
+  const r = await closing;
+  expect(r.closed).toBe(true);
+  expect(r.lines.some((l) => l.startsWith("CLOSE_CUT_WARN "))).toBe(false);
+  expect(closedVia().length).toBeGreaterThan(0);
+});
+
 test("the watcher does not settle a claimed lane while its turn runs, and does once it ended", async () => {
   await claimDone(deps(), lane, "merged acme/app#1");
   await watchTick(deps(T0 + 60_000));
