@@ -109,7 +109,7 @@ const threadCommand: Command = async (context) => {
   const tooBig = discordMessageProblem(files, body);
   if (tooBig) die(tooBig, 2);
   const dc = discordClient();
-  await ownerSpeech(body, `thread ${verb}`, () => ownerPlace(dc, discordThreadId(ref ?? "")));
+  await ownerSpeech(body, `thread ${verb}`, () => ownerPlace(dc, discordThreadId(ref ?? "")), files.map((f) => f.filename));
   // keyed on the text as it is posted, prepared once (emoji removed, review 10 of #338; then Discord.prepare, review 6
   // of #358) and posted as prepared: the same key as `dori send discord --to <thread id>` for the same text, so the
   // two commands do not post one text twice either

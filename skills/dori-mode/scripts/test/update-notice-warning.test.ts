@@ -23,7 +23,8 @@ for (const [to, owner, maintainer, text, expected, extra] of [
   ["owner", "owner", false, "[UPDATE] 새 동작을 반영했어", true, ["--edit", "900"]],
   ["owner", "owner", false, "[UPDATE] 새 동작을 반영했어", false, ["--thread", "300000000000000003"]],
   ["other", "owner", false, "[UPDATE] 새 동작을 반영했어", true, ["--thread", "owner"]],
-  ["owner", "owner", false, "Changed guidance:\nexample.md\n\nRestarts:\nactive", true, []],
+  // Korean prose around the copied headings: owner posts with no Hangul are refused before this check (korean-discord)
+  ["owner", "owner", false, "업데이트 요약이야\nChanged guidance:\nexample.md\n\nRestarts:\nactive", true, []],
 ] as const) {
   test(`real CLI to=${to} owner=${owner} maintainer=${maintainer} ${extra.join(" ")} warning=${expected}`, async () => {
     const state = withState();
