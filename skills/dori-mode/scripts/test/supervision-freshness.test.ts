@@ -171,7 +171,7 @@ describe("supervision in the freshness sweep and the close", () => {
       expect(refused.closed).toBe(false);
       expect(refused.lines.some((l) => l.startsWith("COST "))).toBe(false);
       expect(existsSync(join(state.dir, "lane-state", "quiet-lane", "cost.jsonl"))).toBe(false);
-      const closed = await closeLane(deps, working, "verified");
+      const closed = await deps.registry.write(working).then(() => closeLane(deps, working, "verified")); // thread taken off its record
       expect(closed.closed).toBe(true);
       expect(closed.lines).toContain("COST quiet-lane tokens=unknown costUsd=unknown");
     } finally { state.done(); }

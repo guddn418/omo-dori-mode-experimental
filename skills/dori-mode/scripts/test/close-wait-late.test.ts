@@ -101,6 +101,17 @@ test("a thread changed while the close waits refuses the close: nothing posted i
   expect(closedVia()).toHaveLength(0);
 });
 
+test.each([["while the summary is written", false], ["alongside a revive's move", true]])("a set-thread %s refuses the close: nothing posted in either thread, nothing closed", async (_when, moved) => {
+  const posts: string[] = [];
+  const d = deps();
+  // the summary was made for the old thread; the close's last wait reads the record first, and the thread changed by then
+  const registry = onRead(d, 0, () => d.registry.write({ ...lane, thread: "discord:1566844859174756999", ...(moved ? { pane: "w:p2" } : {}) }));
+  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_THREAD_CHANGED talk-lane: /);
+  expect(posts).toEqual([]);
+  expect(closedVia()).toHaveLength(0);
+});
+
 test("a lane a revive moved is closed at its new pane first, before the old pane and its worktrees", async () => {
   const d = deps();
   const session = "1c5d0a3f-2222-4333-8444-a55566667777";

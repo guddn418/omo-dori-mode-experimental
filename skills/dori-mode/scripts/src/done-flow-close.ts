@@ -147,13 +147,6 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
     }
     // the record as it is right before teardown: its Done checked again, its cost read after the last wait (review 3 of #542)
     const current = fresh ?? lane;
-    // the summary and its dedupe were prepared before the last wait: a dori set-thread during it refuses the close rather
-    // than post in the old thread and record the new one (review 5 of #542). Not covered here (docs/follow-ups.md): a
-    // set-thread while the summary is written (before that wait) or across a revive's retry is not caught, as on main.
-    if (fresh && fresh.thread !== target.thread) {
-      outcome = { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${target.thread} to ${fresh.thread} while the close waited; nothing was posted or closed. Close it again`] };
-      return true;
-    }
     if (!opts.force && (waitedAny || current.done !== lane.done)) {
       const again = await verifyDone(deps, current);
       if (!again.checks) {
@@ -165,6 +158,15 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
     const before = await busyNow(current);
     if (before) {
       outcome = { closed: false, lines: waiting(before) };
+      return true;
+    }
+    // the summary and its dedupe were made for lane.thread: the record is read again right before the post, and a dori
+    // set-thread since (while the summary was written, during a wait, across a revive's retry) refuses the close rather than
+    // post in the old thread and record the new one (reviews 5 and 9 of #542). set-thread takes no lane lock: one in the
+    // moment between this read and the post is not caught (docs/follow-ups.md).
+    const now = await deps.registry.read(lane.key);
+    if (now && now.thread !== lane.thread) {
+      outcome = { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${lane.thread} to ${now.thread} while the close ran; nothing was posted or closed. Close it again`] };
       return true;
     }
     await readHolders();
