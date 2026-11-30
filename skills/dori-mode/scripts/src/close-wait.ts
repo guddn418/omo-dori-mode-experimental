@@ -2,6 +2,8 @@ import { closeSync, openSync, readSync, realpathSync, statSync, watch } from "no
 import { dirname, resolve } from "node:path";
 import { captureTmux, paneLife } from "./aoe.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
+import { isHerdrPane } from "./herdr.ts";
+import { paneGoneForSure } from "./lane-revive.ts";
 import type { Lane } from "./registry.ts";
 import { sessionFile } from "./rollover.ts";
 import { sessionDirFor } from "./session-id.ts";
@@ -83,16 +85,27 @@ const laneLog = (deps: FlowDeps, lane: Lane): string | undefined => {
   return undefined;
 };
 
-const screenBusy = async (deps: FlowDeps, pane: string): Promise<boolean> => turnRunning(await captureTmux(deps.run, pane).catch(() => ""));
+// Only proof counts as gone (reviews 8 and 9 of #542): a herdr pane herdr says it does not have, an hc terminal hc says
+// is gone (lane-revive.ts paneGoneForSure), a tmux pane with no session or whose program exited. A failed lookup is none.
+const goneForSure = async (deps: FlowDeps, pane: string): Promise<boolean> => {
+  if (isHerdrPane(pane)) return paneGoneForSure(deps.run, pane);
+  const life = await paneLife(deps.run, pane);
+  return !life.live && (life.how === "gone" || life.status >= 0);
+};
+
+// a screen that cannot be read (nothing comes back, never omo's own screen) counts as a running turn unless the pane is
+// gone for sure
+const screenBusy = async (deps: FlowDeps, pane: string): Promise<boolean> => {
+  const screen = await captureTmux(deps.run, pane).catch(() => "");
+  return screen.trim() ? turnRunning(screen) : !(await goneForSure(deps, pane));
+};
 
 // At rest: the lane's turn ended, read from its session log (the last message is an assistant answer that asks for no
 // tool, and no follow-up was injected after it), so nothing it is writing or running is cut; quietMs is how long the log
 // has been still since. An ended log is taken only when the pane's screen agrees (omo's busy mark, submit.ts
 // turnRunning): after an in-process /new or /resume the agent answers in another conversation, which nothing names until
 // a child of it runs, while the recorded log stays quiet (real hc lane, review 3 of #542). A lane with no log found is
-// read from its screen alone; a lane whose pane is gone has nothing left to cut. Only proof counts as gone: no pane, or a
-// tmux pane whose program exited. A herdr or hc "dead" (status -1) is also what a failed agent lookup reads as, so it
-// leaves the lane busy (review 8 of #542).
+// read from its screen alone; a lane whose pane is gone for sure has nothing left to cut.
 export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> => {
   const log = laneLog(deps, lane);
   if (log) {
@@ -103,8 +116,7 @@ export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> =>
       if (lane.pane && (await screenBusy(deps, lane.pane))) return { atRest: false, why: "its log shows the turn ended but its screen shows a running turn (another conversation in its pane?)", log, screen: true };
       return { atRest: true, why: "its turn ended", log, quietMs };
     }
-    const life = lane.pane ? await paneLife(deps.run, lane.pane) : undefined;
-    if (life && !life.live && (life.how === "gone" || life.status >= 0)) return { atRest: true, why: "its pane is gone", log, quietMs: Number.POSITIVE_INFINITY };
+    if (lane.pane && (await goneForSure(deps, lane.pane))) return { atRest: true, why: "its pane is gone", log, quietMs: Number.POSITIVE_INFINITY };
     const why = last.type === "custom_message" ? `a follow-up was injected (${last.customType ?? "custom"})` : last.role === "assistant" ? "its last tool call has not been answered yet" : "it is writing its answer";
     return { atRest: false, why, log };
   }

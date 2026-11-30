@@ -145,6 +145,8 @@ export const fakeRunner = (w: World): Runner => async (argv, opts) => {
     if (!terminal) return { code: 3, out: "", err: JSON.stringify({ error: { kind: "not_found", message: `no terminal "${id}"` } }) };
     return ok(JSON.stringify({ address: id, ...terminal }));
   }
+  // hc read answers the terminal's screen, as hc does (fake-hc.ts)
+  if (cmd === "hc" && a1 === "--json" && a2 === "read") return w.terminals?.[argv[3] ?? ""] ? ok(JSON.stringify({ text: w.terminals[argv[3] ?? ""]?.screen ?? "", complete: true, how: "screen" })) : { code: 3, out: "", err: JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) };
   if (cmd === "hc" && a1 === "--json" && a2 === "ls") {
     const labelAt = argv.indexOf("--label");
     const wanted = labelAt < 0 ? undefined : argv[labelAt + 1];

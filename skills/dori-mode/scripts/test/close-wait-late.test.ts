@@ -166,6 +166,25 @@ test("a pane whose agent lookup fails is not taken for gone: a lane in its tool 
   expect(closedVia()).toHaveLength(0);
 });
 
+test("an unreadable screen is not taken for an idle one: a lane whose log ended is not closed while its screen cannot be read", async () => {
+  // the read fails (nothing comes back) while the pane is there: a conversation begun by /new may be running in it
+  world.screens[lane.pane!] = "";
+  const r = await closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
+  expect(closedVia()).toHaveLength(0);
+});
+
+test("a herdr pane get that fails without pane_not_found is not taken for gone: a lane in its tool call is not cut", async () => {
+  appendFileSync(log, toolUse);
+  const d = deps();
+  const run: typeof d.run = async (argv, opts) => (argv[0] === "herdr" && argv[1] === "pane" && argv[2] === "get" ? { code: 1, out: "", err: "herdr down" } : d.run(argv, opts));
+  const r = await closeLane({ ...d, run, postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
+  expect(closedVia()).toHaveLength(0);
+});
+
 test("a wait cut short by a revive still checks Done again on the retry, even if the moved lane is quiet at once", async () => {
   const posts: string[] = [];
   const d = deps();
