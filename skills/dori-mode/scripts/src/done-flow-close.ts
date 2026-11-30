@@ -3,14 +3,12 @@ import { closeAoeSession, isClosedLine } from "./aoe.ts";
 import { laneProcesses, stopLeftovers } from "./lane-processes.ts";
 import { fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
-import { signalIo } from "./done-flow-common.ts";
+import { verifyDone } from "./done-flow-common.ts";
 import { discoverWorktrees } from "./done-flow-worktrees.ts";
 import { hasThread, type Lane, sessionOf, statusOf, withStatus } from "./registry.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { closeSession } from "./sessions.ts";
 import { omoPane } from "./panes.ts";
-import { checkDone } from "./done-signals.ts";
-import { gateMissing } from "./merge-gate.ts";
 import { ownerSummary } from "./close-summary.ts";
 import { CostRecordBusy, laneSessionUsage, Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
@@ -41,18 +39,23 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
 // lastWaitMs: the bound of that last wait (CLOSE_WAIT_MS).
 export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number; readonly lastWaitMs?: number };
 
-export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
+export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
   const exists = deps.exists ?? existsSync;
-  const checks = await checkDone(lane.done, deps.run, signalIo(deps, lane));
-  const lines = checks.map((c) => `SIGNAL ${c.ok ? "OK " : "NOT"} ${c.signal} -> ${c.detail}`);
-  if (checks.some((c) => !c.ok)) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: a Done signal is not live`] };
-  const ungated = await gateMissing(deps, lane.done);
-  if (ungated.length) return { closed: false, lines: [...lines, ...ungated, `REFUSED ${lane.key}: a PR of a gated repo was not merged through dori merge`] };
+  const before = await verifyDone(deps, given);
+  if (!before.checks) return { closed: false, lines: before.lines };
+  let { lane, checks, lines } = { lane: given, checks: before.checks, lines: before.lines };
   const waitMs = opts.waitMs ?? CLOSE_WAIT_MS;
   if (!opts.force) {
     const rest = await waitLaneRest(deps, lane, waitMs, opts.quietMs);
     if (!rest.atRest) return { closed: false, lines: [...lines, `CLOSE_WAITING_LANE ${lane.key}: ${rest.why} after ${Math.round(rest.waitedMs / 1000)} s; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`] };
-    if (rest.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(rest.waitedMs / 1000)} s: ${rest.why}`);
+    if (rest.waited) {
+      // a lane changed while the close waited (dori done-set, a signal gone) is read and checked again (review 3 of #542)
+      lane = (await deps.registry.read(lane.key)) ?? lane;
+      const after = await verifyDone(deps, lane);
+      if (!after.checks) return { closed: false, lines: after.lines };
+      ({ checks, lines } = after);
+      lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(rest.waitedMs / 1000)} s: ${rest.why}`);
+    }
   }
   let threadText = "";
   const already = summary?.trim() || !hasThread(lane) ? undefined : (posted ?? lane.claim?.posted);
@@ -131,18 +134,6 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
       cleanup.push(`thread not set done: ${why}`);
     }
   }
-  // the lane's cost, recorded once (src/supervision.ts close), after every point that can still refuse the close: a refused
-  // close leaves the lane working, and its later close takes the reading then. A reading or hook that fails is printed and
-  // never keeps a verified lane open.
-  try {
-    const cost = await new Supervision({ stateDir: deps.config.stateDir, run: deps.run, clock: deps.clock, sessionUsage: laneSessionUsage(deps.run, deps.config.sessionsDir) }, deps.config.supervision).close(lane);
-    lines.push(`COST ${lane.key} tokens=${cost.tokens ?? "unknown"} costUsd=${cost.costUsd ?? "unknown"}`);
-  } catch (e) {
-    // Another close (the watcher and a manual close at once) is taking the lane's reading, maybe through its live pane:
-    // this one tears nothing down, so that reading is not lost and the other close finishes the lane.
-    if (e instanceof CostRecordBusy) return { closed: false, lines: [...lines, ...warnings, `CLOSE_IN_PROGRESS ${lane.key}: ${e.message}; the other close finishes the lane`] };
-    lines.push(`COST ${lane.key} not recorded: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
-  }
   // an aoe session or a herdr pane is closed by its own backend (the pane id says which; a herdr pane's tab goes only when
   // the pane is all it holds); a lane of another herdr agent keeps the tab/pane close it had
   // upstream sisyphuslabs/dori-superagent#225: capture runtime processes before either close path can orphan them.
@@ -164,7 +155,7 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   };
   const root = lane.cwd ?? deps.config.defaultCwd;
   const at = iso(deps.clock);
-  const receipt = { checks, note, cleanup };
+  let receipt = { checks, note, cleanup };
   // the runtime close and the record take the lane's lifecycle lock together: a revive runs before them (its new pane is
   // read here and closed too) or after them (it finds the lane closed); a revive may have given the lane a new pane since
   // this close read it, so the record is read again here and that pane closed and recorded (reviews 2 and 16 of #535).
@@ -175,6 +166,8 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   const same = (a: Lane, b: Lane | null | undefined): boolean => !b || (a.pane === b.pane && a.session === b.session);
   const quietMs = opts.quietMs ?? CLOSE_QUIET_MS;
   let late: Awaited<ReturnType<typeof waitLaneRest>> | undefined;
+  // what ends the close under the lock: torn down, waited for again, or refused (a Done signal gone, another close)
+  let outcome: { readonly closed: boolean; readonly lines: string[] } | undefined;
   for (let tries = 0, closed = false; !closed; tries++) {
     const target = (await deps.registry.read(lane.key)) ?? lane;
     late = opts.force ? undefined : await waitLaneRest(deps, target, opts.lastWaitMs ?? CLOSE_WAIT_MS, quietMs);
@@ -184,6 +177,31 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
       if (!same(target, fresh)) return false;
       const now = late?.atRest ? await laneRest(deps, fresh ?? lane) : undefined;
       if (now && (!now.atRest || (now.quietMs ?? Number.POSITIVE_INFINITY) < quietMs)) return false;
+    }
+    // the record as it is right before teardown: its Done checked again, its cost read after the last wait (review 3 of #542)
+    const current = fresh ?? lane;
+    if (!opts.force && (late?.waited || current.done !== lane.done)) {
+      const again = await verifyDone(deps, current);
+      if (!again.checks) {
+        outcome = { closed: false, lines: [...lines, ...again.lines] };
+        return true;
+      }
+      receipt = { ...receipt, checks: again.checks };
+    }
+    // the lane's cost, recorded once (src/supervision.ts close), after every point that can still refuse the close: a
+    // refused close leaves the lane working, and its later close takes the reading then. A reading or hook that fails is
+    // printed and never keeps a verified lane open.
+    try {
+      const cost = await new Supervision({ stateDir: deps.config.stateDir, run: deps.run, clock: deps.clock, sessionUsage: laneSessionUsage(deps.run, deps.config.sessionsDir) }, deps.config.supervision).close(current);
+      lines.push(`COST ${lane.key} tokens=${cost.tokens ?? "unknown"} costUsd=${cost.costUsd ?? "unknown"}`);
+    } catch (e) {
+      // Another close (the watcher and a manual close at once) is taking the lane's reading, maybe through its live pane:
+      // this one tears nothing down, so that reading is not lost and the other close finishes the lane.
+      if (e instanceof CostRecordBusy) {
+        outcome = { closed: false, lines: [...lines, ...warnings, `CLOSE_IN_PROGRESS ${lane.key}: ${e.message}; the other close finishes the lane`] };
+        return true;
+      }
+      lines.push(`COST ${lane.key} not recorded: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
     // a turn cut off at the bound is kept in the receipt, so the watch's LANE_CLOSED and the record show it too
     if (late && !late.atRest) cleanup.push(`cut off: ${late.why} after ${Math.round(late.waitedMs / 1000)} s`);
@@ -196,10 +214,11 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   if (scratch) warnings.push(scratch);
     const moved = fresh?.pane && fresh.pane !== lane.pane ? fresh : undefined;
     if (moved) await closeRuntime(moved);
-    await deps.registry.write(withStatus(moved ? { ...lane, pane: moved.pane, tab: moved.tab } : lane, "closed", note, at, { closedAt: at, receipt }));
+    await deps.registry.write(withStatus(moved ? { ...current, pane: moved.pane, tab: moved.tab } : current, "closed", note, at, { closedAt: at, receipt }));
     return true;
     });
   }
+  if (outcome) return outcome;
   if (late && !late.atRest) warnings.push(`CLOSE_CUT_WARN ${lane.key}: ${late.why} after ${Math.round(late.waitedMs / 1000)} s; closed anyway, its summary was already posted`);
   else if (late?.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(late.waitedMs / 1000)} s: ${late.why}`);
   // dori close --lesson (dori-superagent #65): kept only after the close is recorded, and a failure to keep it is a warning

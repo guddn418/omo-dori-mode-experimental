@@ -1,7 +1,6 @@
 import { closeSync, openSync, readSync, realpathSync, statSync, watch } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { captureTmux, paneLife } from "./aoe.ts";
-import { sessionFile as paneSessionFile } from "./background.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
 import type { Lane } from "./registry.ts";
 import { sessionFile } from "./rollover.ts";
@@ -69,7 +68,7 @@ const readTail = (file: string): Tail => {
 
 const ended = (t: Tail): boolean => !t.last || (t.last.type === "message" && t.last.role === "assistant" && t.last.stopReason !== "toolUse");
 
-const recordedLog = (deps: FlowDeps, lane: Lane): string | undefined => {
+const laneLog = (deps: FlowDeps, lane: Lane): string | undefined => {
   if (!lane.session) return undefined;
   const at = resolve(lane.cwd ?? deps.config.defaultCwd);
   let real = at;
@@ -83,40 +82,37 @@ const recordedLog = (deps: FlowDeps, lane: Lane): string | undefined => {
   return undefined;
 };
 
-// The recorded session's log; when that one shows the turn ended, the log of the conversation the pane's agent runs now:
-// an in-process /new or /resume moves it off the recorded session until the registry catches up (session-id.ts
-// resolveSession, review 2 of #542). A recorded log still in its turn is busy either way, so then no process is read.
-const laneLog = async (deps: FlowDeps, lane: Lane): Promise<string | undefined> => {
-  const recorded = recordedLog(deps, lane);
-  if (!recorded || !lane.pane || !ended(readTail(recorded))) return recorded;
-  const live = await paneSessionFile(deps.run, deps.config.sessionsDir, lane.pane, resolve(lane.cwd ?? deps.config.defaultCwd), undefined, deps.config.stateDir).catch(() => undefined);
-  return live?.path ?? recorded;
-};
+const screenBusy = async (deps: FlowDeps, pane: string): Promise<boolean> => turnRunning(await captureTmux(deps.run, pane).catch(() => ""));
 
 // At rest: the lane's turn ended, read from its session log (the last message is an assistant answer that asks for no
 // tool, and no follow-up was injected after it), so nothing it is writing or running is cut; quietMs is how long the log
-// has been still since. A lane with no log found is read from its screen (omo's busy mark, submit.ts turnRunning); a lane
-// whose pane is gone has nothing left to cut.
-// known: the lane's log already found (a wait reads one log again and again)
-export const laneRest = async (deps: FlowDeps, lane: Lane, known?: string): Promise<LaneRest> => {
-  const log = known ?? (await laneLog(deps, lane));
+// has been still since. An ended log is taken only when the pane's screen agrees (omo's busy mark, submit.ts
+// turnRunning): after an in-process /new or /resume the agent answers in another conversation, which nothing names until
+// a child of it runs, while the recorded log stays quiet (real hc lane, review 3 of #542). A lane with no log found is
+// read from its screen alone; a lane whose pane is gone has nothing left to cut.
+export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> => {
+  const log = laneLog(deps, lane);
   if (log) {
     const tail = readTail(log);
     const { last, at } = tail;
     const quietMs = at === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Date.now() - at);
-    if (!last || ended(tail)) return { atRest: true, why: "its turn ended", log, quietMs };
+    if (!last || ended(tail)) {
+      if (lane.pane && (await screenBusy(deps, lane.pane))) return { atRest: false, why: "its log shows the turn ended but its screen shows a running turn (another conversation in its pane?)", log };
+      return { atRest: true, why: "its turn ended", log, quietMs };
+    }
     if (lane.pane && !(await paneLife(deps.run, lane.pane)).live) return { atRest: true, why: "its pane is gone", log, quietMs: Number.POSITIVE_INFINITY };
     const why = last.type === "custom_message" ? `a follow-up was injected (${last.customType ?? "custom"})` : last.role === "assistant" ? "its last tool call has not been answered yet" : "it is writing its answer";
     return { atRest: false, why, log };
   }
   if (!lane.pane) return { atRest: true, why: "it has no pane" };
-  const screen = await captureTmux(deps.run, lane.pane).catch(() => "");
-  return turnRunning(screen) ? { atRest: false, why: "its screen shows a running turn" } : { atRest: true, why: "its screen shows no running turn" };
+  return (await screenBusy(deps, lane.pane)) ? { atRest: false, why: "its screen shows a running turn" } : { atRest: true, why: "its screen shows no running turn" };
 };
 
-// Waits up to ms for the lane to be at rest and its log quiet for quietMs: woken by every write to its session log (no
-// polling) and by the end of the quiet time, and read once more at the bound, where a turn that ended counts even if the
-// log was not quiet yet. A lane with no log cannot be watched, so it is read once.
+// Waits up to ms for the lane to be at rest and its log quiet for quietMs: woken by every write to a session log in its
+// log's folder (no polling; the folder, since a conversation begun in its pane by /new writes its own log there) and by
+// the end of the quiet time, and read once more at the bound, where a turn that ended counts even if the log was not
+// quiet yet. While the screen alone shows the turn, the pane is read again quietMs after the last read: its busy mark
+// can clear after the last write. A lane with no log cannot be watched, so it is read once.
 export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quietMs = CLOSE_QUIET_MS): Promise<LaneRest & { readonly waited: boolean; readonly waitedMs: number }> => {
   const first = await laneRest(deps, lane);
   const log = first.log;
@@ -149,22 +145,24 @@ export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quiet
       reading = true;
       do {
         again = false;
-        const r = await laneRest(deps, lane, log);
+        const r = await laneRest(deps, lane);
         if (settled) return;
         if (settledNow(r)) return finish(r);
         clearTimeout(quiet);
         if (r.atRest) quiet = setTimeout(() => void read(), quietMs - (r.quietMs ?? 0));
+        else if (r.quietMs === undefined && ended(readTail(log))) quiet = setTimeout(() => void read(), quietMs);
         else if (!busy) say(`CLOSE_WAIT_BUSY ${lane.key}: ${r.why}`);
         busy = !r.atRest;
       } while (again && !settled);
       reading = false;
     };
-    const watcher = watch(log, () => {
+    const watcher = watch(dirname(log), (_event, name) => {
+      if (name && !String(name).endsWith(".jsonl")) return;
       void read();
       clearTimeout(trail);
       trail = setTimeout(() => void read(), TRAIL_MS);
     });
-    const timer = setTimeout(() => void laneRest(deps, lane, log).then(finish), ms);
+    const timer = setTimeout(() => void laneRest(deps, lane).then(finish), ms);
     // a turn that ended between the first read and the watch, or the quiet time of one that ended just before
     void read();
   });

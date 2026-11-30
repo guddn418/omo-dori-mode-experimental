@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claimDone, closeLane, watchTick } from "../src/done-flow.ts";
 import { lockWaits, withLaneLifecycle } from "../src/lane-lifecycle.ts";
 import { type Lane, statusOf } from "../src/registry.ts";
-import type { Runner } from "../src/run.ts";
 import { sessionDirFor } from "../src/session-id.ts";
 import { depsFor, fakeClock, newWorld, withState, type World } from "./fakes.ts";
 
@@ -180,19 +179,50 @@ test("a revive that types its prompt while the close waits for the lane's lock i
   expect(r.lines.some((l) => l.startsWith("CLOSE_CUT_WARN "))).toBe(false);
 });
 
-test.if(process.platform === "linux")("a lane whose agent moved to another conversation in its pane (/new) is read from that one, not the recorded quiet one", async () => {
+// After an in-process /new the new conversation answers before anything names it (no child carries its id yet): its
+// recorded log stays quiet, and only the pane's busy mark shows the turn (real hc lane, qa-drift.log, review 3 of #542).
+test("a lane whose agent moved to another conversation in its pane (/new) is waited for while its screen shows the turn, and closes once it ended", async () => {
   appendFileSync(log, oldAnswer());
-  const now = "2d6e1b40-3333-4444-8555-b66677778888";
-  const nowLog = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), `2026-01-01T11-45-00-000Z_${now}.jsonl`);
-  writeFileSync(nowLog, `${JSON.stringify({ type: "session", id: now })}\n${toolUse}`);
-  utimesSync(log, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
-  world.ps = `4000 1 -bash\n4001 4000 omo --session-id ${SESSION}\n4002 4001 bun process-entry.js`;
-  const base = deps();
-  const run: Runner = async (argv, o) => argv[0] === "ps" && argv[1] === "eww" && argv.at(-1) === "4002" ? { code: 0, out: `bun process-entry.js PI_SESSION_ID=${now} PI_SESSION_FILE=${nowLog}`, err: "" } : base.run(argv, o);
-  const r = await closeLane({ ...base, run }, lane, "closed by the lead", undefined, undefined, [], { waitMs: 300 });
-  expect(r.closed).toBe(false);
-  expect(r.lines.at(-1)).toStartWith("CLOSE_WAITING_LANE talk-lane: its last tool call has not been answered yet");
+  const nowLog = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), "2026-01-01T11-45-00-000Z_2d6e1b40-3333-4444-8555-b66677778888.jsonl");
+  writeFileSync(nowLog, `${JSON.stringify({ type: "session", id: "2d6e1b40-3333-4444-8555-b66677778888" })}\n`);
+  world.screens[lane.pane!] = "⠋ Working... (esc to interrupt)\n────────\n❯ \n────────";
+  const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
+  const closing = closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  await waiting;
   expect(closedVia()).toHaveLength(0);
+  world.screens[lane.pane!] = "────────\n❯ \n────────";
+  appendFileSync(nowLog, answer);
+  const r = await closing;
+  expect(r.closed).toBe(true);
+  expect(closedVia()).toHaveLength(1);
+});
+
+test("a Done line replaced while the close waits is read again: a signal no longer live refuses the close, the new line kept", async () => {
+  const d = deps();
+  const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
+  const closing = closeLane(d, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  await waiting;
+  const done = "file /definitely/missing/close-wait-REPORT.md";
+  await d.registry.write({ ...lane, done });
+  appendFileSync(log, answer);
+  const r = await closing;
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toBe("REFUSED talk-lane: a Done signal is not live");
+  expect(closedVia()).toHaveLength(0);
+  const now = (await deps().registry.read(lane.key))!;
+  expect(statusOf(now)).toBe("working");
+  expect(now.done).toBe(done);
+});
+
+test("the usage of a turn the last wait waited for is in the lane's cost", async () => {
+  appendFileSync(log, oldAnswer());
+  const d = deps();
+  let reads = 0;
+  // the last wait reads the record first: a turn that uses 500 tokens runs and ends right then
+  const registry = new Proxy(d.registry, { get: (t, p) => p === "read" ? async (key: string) => { if (reads++ === 0) appendFileSync(log, entry({ ...said, usage: { totalTokens: 500 } })); return t.read(key); } : (Reflect.get(t, p) as unknown) instanceof Function ? (Reflect.get(t, p) as (...a: unknown[]) => unknown).bind(t) : Reflect.get(t, p) });
+  const r = await closeLane({ ...d, registry }, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  expect(r.closed).toBe(true);
+  expect(r.lines).toContainEqual(expect.stringMatching(/^COST talk-lane tokens=500 /));
 });
 
 test("a turn begun after the first wait and still running at the last bound is closed with CLOSE_CUT_WARN, kept in the receipt", async () => {
