@@ -91,7 +91,8 @@ const closeCommand: Command = async (context) => {
   const paired = closeLessons(((flags.values.lesson as string[] | undefined) ?? []).map((t) => t.trim()), evidences(), target.done);
   const lessons = typeof paired === "string" ? die(`LESSON_EVIDENCE_MISMATCH ${target.key}: ${paired}; nothing was closed`, 2) : paired;
   const note = opt("note") ?? "closed by the lead";
-  const r = await closeLane(deps, target, note, summary, postedId(), lessons);
+  // --force cuts a lane still in its turn; without it the close waits for the turn to end (CLOSE_WAITING_LANE past the bound)
+  const r = await closeLane(deps, target, note, summary, postedId(), lessons, { force: Boolean(flags.values.force) });
   for (const line of r.lines) console.log(line);
   // a lane moved for being stuck that closes without its outcome line: the lead's note stands in, counted unknown (the
   // owner may have dropped or changed the work), so rollover-stats still lists it

@@ -73,8 +73,11 @@ export const USAGE_MIDDLE = `  challenge <key> --plan FILE [--model M] [--all]
     [--ack-promise]                    (after, will, 뒤, 약속, ...) prints WORKLOG_CLOSE_PROMISE and refuses without --ack-promise
   worklog list [--open]                items as JSON; <stateDir>/worklog.md holds the same for reading, and the
                                        dori handover note lists the open ones
-  close  <key> [--note TEXT] [--summary TEXT] [--posted ID|LINK] [--lesson TEXT [--evidence PATH]]...
-                                       close now (Done signals must read back live); a lane with a work thread first posts
+  close  <key> [--note TEXT] [--summary TEXT] [--posted ID|LINK] [--lesson TEXT [--evidence PATH]]... [--force]
+                                       close now (Done signals must read back live); a lane still in its turn (writing its
+                                       last answer, a tool call running) is waited for, up to 2 min (CLOSE_WAITED), and one
+                                       still busy then is CLOSE_WAITING_LANE, exit 2, nothing changed; --force cuts it off.
+                                       A lane with a work thread first posts
                                        its summary for the owner there (--summary, the claim's, else one a model writes from
                                        its last report and REPORT.md): none is CLOSE_SUMMARY_MISSING, a post that failed is
                                        CLOSE_SUMMARY_NOT_SENT, exit 2 and nothing changed. Then a discord:<id> thread is set

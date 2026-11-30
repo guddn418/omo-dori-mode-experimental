@@ -16,12 +16,15 @@ import { reopenedText, signalIo, windowMs } from "./done-flow-common.ts";
 import { unpushedWork } from "./done-flow-worktrees.ts";
 import { closeLane } from "./done-flow-close.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
+import { laneRest } from "./close-wait.ts";
 
 export * from "./done-flow-state.ts";
 export * from "./done-flow-worktrees.ts";
 export { closeLessons, closeLane } from "./done-flow-close.ts";
 
 const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<string[]> => {
+  // a lane still in its turn is not closed under it (close-wait.ts); the next pass after the turn ended settles it
+  if (!(await laneRest(deps, lane)).atRest) return [];
   const blocked = await unpushedWork(deps, lane);
   if (blocked.length) return [await objectDone(deps, lane, blocked)];
   const failing = (await checkDone(lane.done, deps.run, signalIo(deps, lane))).filter((c) => !c.ok).map((c) => `${c.signal} -> ${c.detail}`);

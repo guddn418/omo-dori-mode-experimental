@@ -17,6 +17,7 @@ import { Lessons, type LessonInput } from "./lessons.ts";
 import { isRepeat } from "./send-dedupe.ts";
 import { scratchLeft } from "./scratch.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
+import { CLOSE_WAIT_MS, waitLaneRest } from "./close-wait.ts";
 
 // note goes into the lane's record. A lane with a work thread closes only with a summary for the owner (summary, else the
 // claim's, else one a model writes from the lane's notes; close-summary.ts), posted there before the thread is marked done
@@ -32,13 +33,25 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
   return rules.map((rule, i) => ({ rule, evidence: evidence.length > 1 ? evidence[i]! : (evidence[0] ?? done) }));
 };
 
-export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = []): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
+// A lane still in its turn (writing its last answer, or a tool call of it running) is not cut off (close-wait.ts): the
+// close waits up to waitMs for the turn to end before it changes anything, and a lane still busy then is refused,
+// CLOSE_WAITING_LANE, nothing changed; force (dori close --force) cuts it. Right before the session closes it waits once
+// more, for a turn begun meanwhile; past the bound there it closes anyway (the summary is posted), CLOSE_CUT_WARN.
+export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number };
+
+export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
   const exists = deps.exists ?? existsSync;
   const checks = await checkDone(lane.done, deps.run, signalIo(deps, lane));
   const lines = checks.map((c) => `SIGNAL ${c.ok ? "OK " : "NOT"} ${c.signal} -> ${c.detail}`);
   if (checks.some((c) => !c.ok)) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: a Done signal is not live`] };
   const ungated = await gateMissing(deps, lane.done);
   if (ungated.length) return { closed: false, lines: [...lines, ...ungated, `REFUSED ${lane.key}: a PR of a gated repo was not merged through dori merge`] };
+  const waitMs = opts.waitMs ?? CLOSE_WAIT_MS;
+  if (!opts.force) {
+    const rest = await waitLaneRest(deps, lane, waitMs);
+    if (!rest.atRest) return { closed: false, lines: [...lines, `CLOSE_WAITING_LANE ${lane.key}: ${rest.why} after ${Math.round(rest.waitedMs / 1000)} s; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`] };
+    if (rest.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(rest.waitedMs / 1000)} s: ${rest.why}`);
+  }
   let threadText = "";
   const already = summary?.trim() || !hasThread(lane) ? undefined : (posted ?? lane.claim?.posted);
   if (already) lines.push(`CLOSE_SUMMARY_SKIPPED ${lane.key}: its result is already in the thread (${already}); no second post`);
@@ -150,6 +163,9 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   const root = lane.cwd ?? deps.config.defaultCwd;
   const at = iso(deps.clock);
   const receipt = { checks, note, cleanup };
+  const late = opts.force ? undefined : await waitLaneRest(deps, lane, waitMs);
+  if (late && !late.atRest) warnings.push(`CLOSE_CUT_WARN ${lane.key}: ${late.why} after ${Math.round(late.waitedMs / 1000)} s; closed anyway, its summary was already posted`);
+  else if (late?.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(late.waitedMs / 1000)} s: ${late.why}`);
   // the runtime close and the record take the lane's lifecycle lock together: a revive runs before them (its new pane is
   // read here and closed too) or after them (it finds the lane closed); a revive may have given the lane a new pane since
   // this close read it, so the record is read again here and that pane closed and recorded (reviews 2 and 16 of #535)
