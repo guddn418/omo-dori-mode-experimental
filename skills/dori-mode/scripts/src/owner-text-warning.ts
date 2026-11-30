@@ -9,8 +9,13 @@ export const ownerText = (text: string): string => text
   .split("\n").filter((line) => !/^\s*(?:>|[$#]\s|(?:bun|npm|npx|git|gh|dori|curl|ssh|env|python3?)\s)/.test(line)).join("\n")
   .replace(/https?:\/\/\S+/g, " ");
 
-// Only the author's prose counts: code, quotations, links, identifiers and shell commands are not language evidence.
-export const ownerProse = (text: string): string => ownerText(text).replace(/<[@#][!&]?\d+>|(?:\b[\da-f]{7,40}\b)|\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b|\b\d+\b/g, " ");
+// Only the author's prose counts: code, quotations, links, identifiers and shell commands are not language evidence, nor
+// are file names and paths (a post that only names its attachment), a number with its unit (7GB, 300px, 5s) or a zone
+// or meridiem word (19:30 KST, 7 PM): a short answer made of those is not English prose (lead review of #544).
+export const ownerProse = (text: string): string => ownerText(text)
+  .replace(/(?:~|\.{1,2})?(?:\/[\w.-]+)+\/?|\b[\w-]+\/[\w./-]+|\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]{1,8}\b/g, " ")
+  .replace(/\b\d+(?:[.,:]\d+)*\s?(?:[A-Za-z]{1,3}\b|%)|\b(?:KST|UTC|GMT|AM|PM)\b/g, " ")
+  .replace(/<[@#][!&]?\d+>|(?:\b[\da-f]{7,40}\b)|\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b|\b\d+\b/g, " ");
 
 // Warn only for Korean owners, and only when some prose remains but none of it contains Hangul.
 export const koreanOwnerProblem = (text: string, locale: string): string | undefined => {

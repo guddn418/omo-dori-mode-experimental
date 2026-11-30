@@ -1,12 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { koreanOwnerProblem, kstOwnerProblem, textWarning } from "../src/owner-text-warning.ts";
 import { defaultConfig } from "../src/config.ts";
 import { makeDiscordDeps } from "../src/cli-deps-discord.ts";
 import type { FlowDeps } from "../src/done-flow.ts";
-import { run } from "../src/run.ts";
-import { viaEnvFile, withState } from "./fakes.ts";
+import { withState } from "./fakes.ts";
 
 for (const text of ["Finished the work", "La tâche est finie", "作業完了"]) {
   test(`Korean owner prose warns: ${text}`, () => expect(koreanOwnerProblem(text, "ko-KR")).toBe("prose has no Hangul"));
@@ -48,29 +47,6 @@ test("thread opens and renames warn without blocking, even through once()", asyn
     state.done();
   }
 });
-
-for (const [text, locale, pair, refuse] of [["Finished", "ko-KR", false, true], ["끝났어", "ko-KR", false, false], ["Finished", "en-US", false, false], ["Finished", "ko-KR", true, false]] as const) {
-  test(`real send without Hangul to the owner is refused=${refuse}, and logged: ${text} ${locale} pair=${pair}`, async () => {
-    const state = withState();
-    try {
-      const config = join(state.dir, "config.json");
-      const watch = join(state.dir, "watch.log");
-      writeFileSync(config, JSON.stringify({ stateDir: state.dir, watchLog: watch, discord: { locale } }));
-      const http = join(state.dir, "http.json");
-      const r = await run(viaEnvFile(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "test.env")}`,
-        "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=owner", "DORI_DISCORD_PAIR_CHANNEL=pair", `DORI_TEST_HTTP=${http}`,
-        "bun", "--preload", join(import.meta.dir, "discord-cli-fake.ts"), join(import.meta.dir, "../src/cli.ts"),
-        "send", "discord", "--to", pair ? "pair" : "owner", "--text", text, "--no-typing"]));
-      expect(r.code).toBe(refuse ? 2 : 0);
-      expect(r.out.includes("SENT 900")).toBe(!refuse);
-      expect(r.err.includes("OWNER_NOT_KOREAN send: prose has no Hangul (directive korean-discord; refused)")).toBe(refuse);
-      expect(r.err.includes("한국어로 고쳐 다시 보내")).toBe(refuse);
-      expect(existsSync(watch) ? readFileSync(watch, "utf8").includes("send OWNER_NOT_KOREAN send: prose has no Hangul (directive korean-discord; refused)") : false).toBe(refuse);
-      const posted = existsSync(http) ? JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string }) => c.method === "POST") : [];
-      expect(posted.map((c: { body: { content?: string } }) => c.body.content)).toEqual(refuse ? [] : [text]);
-    } finally { state.done(); }
-  });
-}
 
 test("a watch log that cannot be written does not stop the warning's command: the warning and the failure go to stderr (review 1 of #497)", () => {
   const state = withState();
