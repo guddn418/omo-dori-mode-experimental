@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync, realpathSync, statSync, watch } from "node:fs";
 import { resolve } from "node:path";
 import { captureTmux, paneLife } from "./aoe.ts";
+import { sessionFile as paneSessionFile } from "./background.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
 import type { Lane } from "./registry.ts";
 import { sessionFile } from "./rollover.ts";
@@ -66,9 +67,13 @@ const readTail = (file: string): Tail => {
   }
 };
 
-const laneLog = (deps: FlowDeps, lane: Lane): string | undefined => {
-  if (!lane.session) return undefined;
+// The log of the conversation the lane's agent runs now: an in-process /new or /resume moves it off the recorded session
+// until the registry catches up (session-id.ts resolveSession, review 2 of #542); else the recorded session's log.
+const laneLog = async (deps: FlowDeps, lane: Lane): Promise<string | undefined> => {
   const at = resolve(lane.cwd ?? deps.config.defaultCwd);
+  const live = lane.pane ? await paneSessionFile(deps.run, deps.config.sessionsDir, lane.pane, at, undefined, deps.config.stateDir).catch(() => undefined) : undefined;
+  if (live) return live.path;
+  if (!lane.session) return undefined;
   let real = at;
   try {
     real = realpathSync(at);
@@ -84,8 +89,9 @@ const laneLog = (deps: FlowDeps, lane: Lane): string | undefined => {
 // tool, and no follow-up was injected after it), so nothing it is writing or running is cut; quietMs is how long the log
 // has been still since. A lane with no log found is read from its screen (omo's busy mark, submit.ts turnRunning); a lane
 // whose pane is gone has nothing left to cut.
-export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> => {
-  const log = laneLog(deps, lane);
+// known: the lane's log already found (a wait reads one log again and again)
+export const laneRest = async (deps: FlowDeps, lane: Lane, known?: string): Promise<LaneRest> => {
+  const log = known ?? (await laneLog(deps, lane));
   if (log) {
     const { last, at } = readTail(log);
     const quietMs = at === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Date.now() - at);
@@ -134,7 +140,7 @@ export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quiet
       reading = true;
       do {
         again = false;
-        const r = await laneRest(deps, lane);
+        const r = await laneRest(deps, lane, log);
         if (settled) return;
         if (settledNow(r)) return finish(r);
         clearTimeout(quiet);
@@ -149,7 +155,7 @@ export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quiet
       clearTimeout(trail);
       trail = setTimeout(() => void read(), TRAIL_MS);
     });
-    const timer = setTimeout(() => void laneRest(deps, lane).then(finish), ms);
+    const timer = setTimeout(() => void laneRest(deps, lane, log).then(finish), ms);
     // a turn that ended between the first read and the watch, or the quiet time of one that ended just before
     void read();
   });

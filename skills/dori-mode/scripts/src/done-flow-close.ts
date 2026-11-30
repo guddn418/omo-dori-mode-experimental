@@ -17,7 +17,7 @@ import { Lessons, type LessonInput } from "./lessons.ts";
 import { isRepeat } from "./send-dedupe.ts";
 import { scratchLeft } from "./scratch.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
-import { CLOSE_WAIT_MS, waitLaneRest } from "./close-wait.ts";
+import { CLOSE_QUIET_MS, CLOSE_WAIT_MS, laneRest, waitLaneRest } from "./close-wait.ts";
 
 // note goes into the lane's record. A lane with a work thread closes only with a summary for the owner (summary, else the
 // claim's, else one a model writes from the lane's notes; close-summary.ts), posted there before the thread is marked done
@@ -38,7 +38,8 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
 // CLOSE_WAITING_LANE, nothing changed; force (dori close --force) cuts it. Right before the session closes it waits once
 // more, for a turn begun meanwhile, up to CLOSE_WAIT_MS; past the bound there it closes anyway (the summary is posted),
 // CLOSE_CUT_WARN. That last one watches the pane and session the record holds then: a revive may have moved the lane.
-export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number };
+// lastWaitMs: the bound of that last wait (CLOSE_WAIT_MS).
+export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number; readonly lastWaitMs?: number };
 
 export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
   const exists = deps.exists ?? existsSync;
@@ -168,15 +169,24 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   // read here and closed too) or after them (it finds the lane closed); a revive may have given the lane a new pane since
   // this close read it, so the record is read again here and that pane closed and recorded (reviews 2 and 16 of #535).
   // The last wait watched the pane the record held before the lock: one a revive put there since is waited for in turn
-  // (review 2 of #542), up to three waits, after which it is closed as it is.
+  // (review 1 of #542), up to three waits, after which it is closed as it is. A revive holds that lock from its new pane
+  // written until its prompt is typed, so the lane is read once more under the lock: a turn begun while this close waited
+  // for the lock is waited for too (review 2 of #542).
   const same = (a: Lane, b: Lane | null | undefined): boolean => !b || (a.pane === b.pane && a.session === b.session);
+  const quietMs = opts.quietMs ?? CLOSE_QUIET_MS;
   let late: Awaited<ReturnType<typeof waitLaneRest>> | undefined;
   for (let tries = 0, closed = false; !closed; tries++) {
     const target = (await deps.registry.read(lane.key)) ?? lane;
-    late = opts.force ? undefined : await waitLaneRest(deps, target, CLOSE_WAIT_MS, opts.quietMs);
+    late = opts.force ? undefined : await waitLaneRest(deps, target, opts.lastWaitMs ?? CLOSE_WAIT_MS, quietMs);
     closed = await withLaneLifecycle(deps, lane.key, async () => {
     const fresh = await deps.registry.read(lane.key);
-    if (!opts.force && tries < 2 && !same(target, fresh)) return false;
+    if (!opts.force && tries < 2) {
+      if (!same(target, fresh)) return false;
+      const now = late?.atRest ? await laneRest(deps, fresh ?? lane) : undefined;
+      if (now && (!now.atRest || (now.quietMs ?? Number.POSITIVE_INFINITY) < quietMs)) return false;
+    }
+    // a turn cut off at the bound is kept in the receipt, so the watch's LANE_CLOSED and the record show it too
+    if (late && !late.atRest) cleanup.push(`cut off: ${late.why} after ${Math.round(late.waitedMs / 1000)} s`);
   await closeRuntime(lane);
   for (const wt of (await discoverWorktrees(lane, deps.run, [deps.config.defaultCwd])).filter(exists)) {
     const r = await deps.run(["git", "-C", root, "worktree", "remove", wt]);
