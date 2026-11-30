@@ -84,9 +84,10 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
   // ownerSpeechProblem), refused before anything is sent; the place is looked up only for a text that fails. Prose with
   // no Hangul is refused too (korean-discord, a warning 2026-11-17..12-01 with no false alarm); a UTC time without KST
   // still only warns (kst-times kept false alarms, ledger-checks-promote REPORT).
-  const ownerSpeech = async (text: string, what: string, toOwner: () => Promise<boolean>): Promise<void> => {
+  // An attached file's exact name is not prose either (`Dockerfile`, `result final.png` as the whole caption).
+  const ownerSpeech = async (text: string, what: string, toOwner: () => Promise<boolean>, fileNames: readonly string[] = []): Promise<void> => {
     const problem = ownerSpeechProblem(text, config.discord.locale, config.discord.ownerSpeech);
-    const korean = koreanOwnerProblem(text, config.discord.locale);
+    const korean = koreanOwnerProblem(fileNames.reduce((t, name) => t.split(name).join(" "), text), config.discord.locale);
     const time = kstOwnerProblem(text, config.discord.locale);
     if ((problem || korean || time) && await toOwner()) {
       if (time) textWarning(config.watchLog, what, "OWNER_TIME_NOT_KST", "kst-times", time);

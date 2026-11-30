@@ -135,7 +135,7 @@ const sendCommand: Command = async (context) => {
     const update = updateNoticeProblem(body, config.update.maintainer);
     const owner = process.env["DORI_DISCORD_CHANNEL"]?.trim();
     if (update && owner && (edit ? to : (thread ?? to)) === owner) textWarning(config.watchLog, "send", "UPDATE_NOTICE_REPEAT", "update-notice-once", update);
-    await ownerSpeech(body, "send", () => ownerPlace(dc, edit ? to : (thread ?? to)));
+    await ownerSpeech(body, "send", () => ownerPlace(dc, edit ? to : (thread ?? to)), discordFiles.map((f) => f.filename));
     if (edit) await dc.edit(to, edit, text);
     else {
       const prepared = await dc.prepare(text, ping);

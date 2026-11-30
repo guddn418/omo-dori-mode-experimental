@@ -10,32 +10,38 @@ import { viaEnvFile, withState } from "./fakes.ts";
 // numbers, clocks, units and zones, a code block, a quote of the owner's English, a Korean card with English options.
 for (const text of ["https://example.com/a/b", "result_final.png", "img_edit_4MP_3x4_PEoff_P1_L0_batch_dcdf96ba_43.zip", "~/outbox/to-yoodori/a.md",
   "skills/dori-mode/SKILL.md", "19:30 KST", "7 PM", "12/01 19:30", "7GB, 5s, 300px", "```\nFinished\n```", "> Finished the work",
-  "“Finished the work”", "어느 모델로 할까?\nopus-5.5\ngpt-6.2"]) {
+  "“Finished the work”", "어느 모델로 할까?\nopus-5.5\ngpt-6.2", "2026-11-30T19:30:00+09:00", "2026-11-30T10:30:00Z", "2026-11-30T10:30:00.123Z",
+  "2026-11-30 19:30+0900"]) {
   test(`an ordinary owner post is not English prose: ${text}`, () => expect(koreanOwnerProblem(text, "ko-KR")).toBeUndefined());
 }
 for (const text of ["ok", "see result_final.png", "Finished 3 of them", "done at 19:30 KST"]) {
   test(`English words around those still count: ${text}`, () => expect(koreanOwnerProblem(text, "ko-KR")).toBe("prose has no Hangul"));
 }
 
-test("a real send of an attachment whose text is only its file name goes out (lead review of #544)", async () => {
+// a file name with no extension or with a space is prose to the text check alone; only an attached file's own name is exempt
+test("a bare name with no attachment still counts as prose", () => expect(koreanOwnerProblem("Dockerfile", "ko-KR")).toBe("prose has no Hangul"));
+
+for (const [name, content] of [["result_final.png", "result\\_final.png"], ["Dockerfile", "Dockerfile"], ["result final.png", "result final.png"]] as const) {
+test(`a real send of an attachment whose text is only its file name goes out (review of #544): ${name}`, async () => {
   const state = withState();
   try {
     const config = join(state.dir, "config.json");
     const watch = join(state.dir, "watch.log");
-    const file = join(state.dir, "result_final.png");
+    const file = join(state.dir, name);
     writeFileSync(file, "png");
     writeFileSync(config, JSON.stringify({ stateDir: state.dir, watchLog: watch, discord: { locale: "ko-KR" } }));
     const http = join(state.dir, "http.json");
     const r = await run(viaEnvFile(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "test.env")}`,
       "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=owner", "DORI_DISCORD_PAIR_CHANNEL=pair", `DORI_TEST_HTTP=${http}`,
       "bun", "--preload", join(import.meta.dir, "discord-cli-fake.ts"), join(import.meta.dir, "../src/cli.ts"),
-      "send", "discord", "--to", "owner", "--text", "result_final.png", "--file", file, "--no-typing"]));
+      "send", "discord", "--to", "owner", "--text", name, "--file", file, "--no-typing"]));
     expect(r.code).toBe(0);
     expect(r.err).not.toContain("OWNER_NOT_KOREAN");
     const posted = JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string }) => c.method === "POST");
-    expect(posted.map((c: { body: { content?: string }; files?: { name: string }[] }) => [c.body.content, c.files?.map((f) => f.name)])).toEqual([["result\\_final.png", ["result_final.png"]]]); // the post escapes its underscore (discord-markdown.ts)
+    expect(posted.map((c: { body: { content?: string }; files?: { name: string }[] }) => [c.body.content, c.files?.map((f) => f.name)])).toEqual([[content, [name]]]); // the post escapes an underscore (discord-markdown.ts)
   } finally { state.done(); }
 });
+}
 
 for (const [text, locale, pair, refuse] of [["Finished", "ko-KR", false, true], ["끝났어", "ko-KR", false, false], ["Finished", "en-US", false, false], ["Finished", "ko-KR", true, false]] as const) {
   test(`real send without Hangul to the owner is refused=${refuse}, and logged: ${text} ${locale} pair=${pair}`, async () => {
