@@ -132,7 +132,7 @@ test("a follow-up injected while the watcher checks a claimed lane defers the cl
   expect(closedVia()).toHaveLength(0);
   appendFileSync(log, oldAnswer());
   expect((await watchTick(deps(T0 + 7 * 60_000))).at(-1)).toStartWith("LANE_CLOSED talk-lane");
-}, 20_000);
+});
 
 test("a revive that gives the lane a new busy pane while the close runs is waited for before that pane closes", async () => {
   appendFileSync(log, oldAnswer());
