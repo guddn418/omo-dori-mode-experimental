@@ -36,11 +36,10 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
 // the session it waits once more, for a turn begun meanwhile, up to CLOSE_WAIT_MS, and a turn still running there
 // refuses it the same way, nothing posted (the challenge after review 3 of #542). That last one watches the pane and
 // session the record holds then: a revive may have moved the lane. The lane is read once more right before the post: a
-// turn begun during the Done check refuses the close too, not cut (review 4). Known limit, kept on purpose: a turn begun in
-// the seconds the post and the cost reading take is not seen. The check after them that review 4 added refused a close
-// whose thread was already marked done and whose cost was recorded, a half-closed lane (review 5 of #542), and the cuts
-// this wait is for (44 of 68 claimed closes in 7 days, each a last answer cut 0.6 to 22 s after the claim) are all held
-// by the waits before it (real hc lane QA: no turn cut on every head). Written in references/scripts.md.
+// turn begun during the Done check refuses the close too, not cut (review 4). Not covered here (docs/follow-ups.md): a
+// turn begun in the seconds the post and the cost reading take is not seen. main cuts it too and this wait does not widen
+// it; staging the post and the cost is its own design, since the check after them that review 4 added left a half-closed
+// lane (thread marked done, cost recorded; review 5 of #542).
 // lastWaitMs: the bound of that last wait (CLOSE_WAIT_MS).
 export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number; readonly lastWaitMs?: number };
 
@@ -146,9 +145,8 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
     // the record as it is right before teardown: its Done checked again, its cost read after the last wait (review 3 of #542)
     const current = fresh ?? lane;
     // the summary and its dedupe were prepared before the last wait: a dori set-thread during it refuses the close rather
-    // than post in the old thread and record the new one (review 5 of #542). Known limit, kept on purpose: a set-thread
-    // while the summary is written (before that wait) or across a revive's retry is not caught; it needs a thread change
-    // racing the lead's own close, and a guard for it is one more check step of the kind review 4 showed goes wrong.
+    // than post in the old thread and record the new one (review 5 of #542). Not covered here (docs/follow-ups.md): a
+    // set-thread while the summary is written (before that wait) or across a revive's retry is not caught, as on main.
     if (fresh && fresh.thread !== target.thread) {
       outcome = { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${target.thread} to ${fresh.thread} while the close waited; nothing was posted or closed. Close it again`] };
       return true;

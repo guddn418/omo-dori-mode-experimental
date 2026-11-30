@@ -195,3 +195,9 @@ Since #533 the old lead answers the owner until the commit and is frozen only at
 - A new reply turn can start between the last screen read and the freeze. Its `dori send` meets the quiet mark and is refused, so nothing goes out half sent, but the owner row it was answering is left to the new lead, which hears the same inbox. What would close it: a cooperative stop at the inbox and agent boundary (the old lead is told to stop taking rows and says when it did), instead of reading its screen.
 - Lane handovers keep their quiet mark from the start of the checks; only the lead's move was changed.
 - On a rollback, owner rows only the new session heard are not handed to the old lead. It matters only while the old lead's own inbox monitor is down, which `LEAD_INBOX_UNHEARD` already reports.
+
+## Close: what the wait for a lane's turn does not cover (#542)
+
+Since #542 a normal `dori close` waits until the lane's current turn has ended, refuses with `CLOSE_WAITING_LANE` at the bound, and only `--force` cuts a turn. Two gaps stay, both open on main too and not widened by #542:
+- A turn begun in the seconds the close's thread post and cost reading take is cut at teardown. A check after them (review 4 of #542) refused a close whose thread was already marked done and whose cost was recorded, a half-closed lane, so it was dropped. What would close it: stage the close, so the post, the done mark and the final cost reading are committed only after a last rest check passes, and a deferred close leaves the thread working, the cost provisional and the summary marked posted for the retry.
+- A `dori set-thread` while the close writes the summary (before its last wait), or across a revive's retry, is not caught: the summary goes to the thread the close read first. What would close it: keep the thread the summary was prepared for as the baseline across every retry, and refuse or rebuild the summary when the record's thread differs.
