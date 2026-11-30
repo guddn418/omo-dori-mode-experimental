@@ -138,6 +138,24 @@ test("a conversation the screen alone shows (/new) is closed only after its scre
   expect(r.closed).toBe(true);
 });
 
+test("a conversation the screen alone shows that goes idle just before the bound is not closed at the bound by the old log's quiet", async () => {
+  const nowLog = join(sessionDirFor(join(state.dir, "sessions"), "/repo"), "2026-01-01T11-45-00-000Z_2d6e1b40-3333-4444-8555-b66677778888.jsonl");
+  writeFileSync(nowLog, `${JSON.stringify({ type: "session", id: "2d6e1b40-3333-4444-8555-b66677778888" })}\n`);
+  world.screens[lane.pane!] = BUSY;
+  const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
+  // the bound (2 s) comes before the screen has been idle for the quiet time (4 s)
+  const closing = closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: 4_000, waitMs: 2_000, lastWaitMs: 500 });
+  await waiting;
+  const idle = logLine(/CLOSE_WAIT_QUIET talk-lane/);
+  world.screens[lane.pane!] = IDLE;
+  appendFileSync(nowLog, answerAt());
+  await idle;
+  const r = await closing;
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: its screen has shown no running turn for only \d+ s/);
+  expect(closedVia()).toHaveLength(0);
+});
+
 test("the watcher's last wait is as short as its first: a turn begun after the first wait leaves the close to the next pass", async () => {
   const quiet: Lane = { ...lane, thread: "none" };
   await deps().registry.write(quiet);

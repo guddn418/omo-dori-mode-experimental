@@ -173,7 +173,11 @@ export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quiet
       clearTimeout(trail);
       trail = setTimeout(() => void read(), TRAIL_MS);
     });
-    const timer = setTimeout(() => void laneRest(deps, lane).then(finish), ms);
+    // at the bound too, a conversation the screen alone showed counts only once its screen was seen idle for quietMs (review 6)
+    const timer = setTimeout(() => void laneRest(deps, lane).then((r) => {
+      const idleMs = idleSince === undefined ? 0 : Date.now() - idleSince;
+      finish(diverged && r.atRest && idleMs < quietMs ? { atRest: false, why: `its screen has shown no running turn for only ${Math.round(idleMs / 1000)} s`, log } : r);
+    }), ms);
     // a turn that ended between the first read and the watch, or the quiet time of one that ended just before
     void read();
   });
