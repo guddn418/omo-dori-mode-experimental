@@ -20,7 +20,9 @@ test.each(["default", "recorded-log"])("card delivery survives lane closure befo
   const path = join(folder, `2026-01-01T11-59-00-000Z_${id}.jsonl`);
   const delivered = { id: "answer-delivered", qid: "Q1", tmux: pane, thread: "CARD", at };
   const pending = { ...delivered, id: "answer-pending", qid: "Q11" };
-  writeFileSync(path, `${JSON.stringify({ type: "custom_message", customType: "senpi-monitor:notification", content: JSON.stringify({ kind: "answer", qid: "Q1", id: delivered.id, ts: new Date(at).toISOString() }) })}\n`);
+  // the lane answered the delivered card a minute ago and went quiet: the close does not wait on it (close-wait.ts)
+  const answered = { type: "message", timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Got the answer, finished." }] } };
+  writeFileSync(path, `${JSON.stringify({ type: "custom_message", customType: "senpi-monitor:notification", content: JSON.stringify({ kind: "answer", qid: "Q1", id: delivered.id, ts: new Date(at).toISOString() }) })}\n${JSON.stringify(answered)}\n`);
   if (kind === "recorded-log") recordHerdrSession(state.dir, pane, { session: id, cwd, log: path, at: new Date(at).toISOString() });
   const leadPath = join(state.dir, "lead.jsonl");
   writeFileSync(leadPath, "");
