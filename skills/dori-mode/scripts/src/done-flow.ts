@@ -43,8 +43,9 @@ const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<str
   if (!verified) return [];
   const note = `Done: ${evidence}`;
   // the claim's summary is read by closeLane itself; an explicit summary there would post even when the result is in the thread
-  // the watch waits only a short while for a turn begun since the check above: past it the close is left to the next pass
-  const result = await closeLane(deps, verified, note, undefined, undefined, [], { waitMs: CLOSE_QUIET_MS });
+  // the watch waits only a short while for a turn begun since the check above, at its first wait and its last (review 4 of
+  // #542): past it the close is left to the next pass, and the other lanes' checks are not held up
+  const result = await closeLane(deps, verified, note, undefined, undefined, [], { waitMs: CLOSE_QUIET_MS, lastWaitMs: CLOSE_QUIET_MS });
   if (!result.closed) {
     // a manual close got there first and finishes the lane: nothing to tell the lane
     const busy = result.lines.find((l) => l.startsWith("CLOSE_IN_PROGRESS "));
