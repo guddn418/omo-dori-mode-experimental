@@ -18,10 +18,16 @@ let world: World;
 let log: string;
 const deps = (ms = T0) => depsFor(world, fakeClock(ms), state.dir, { sessionsDir: join(state.dir, "sessions") });
 const closedVia = () => world.calls.filter((c) => c[0] === "herdr" && (c[1] === "pane" || c[1] === "tab") && c[2] === "close");
-const entry = (message: Record<string, unknown>) => `${JSON.stringify({ type: "message", timestamp: new Date().toISOString(), message })}\n`;
+const entry = (message: Record<string, unknown>, at = Date.now()) => `${JSON.stringify({ type: "message", timestamp: new Date(at).toISOString(), message })}\n`;
 const toolUse = entry({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "eval" }] });
 const toolResult = entry({ role: "toolResult", content: [{ type: "text", text: "claim 0 LANE_DONE_CLAIMED" }] });
-const answer = entry({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done: merged, report written." }] });
+const said = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done: merged, report written." }] };
+const answer = entry(said);
+// an answer given two minutes ago: the lane has been quiet since
+const oldAnswer = () => entry(said, Date.now() - 120_000);
+// what senpi's stop hook injects right after an answer (todo owed, goal continuation): it starts the next turn
+const followUp = `${JSON.stringify({ type: "custom_message", customType: "senpi.todo-owed", timestamp: new Date().toISOString(), content: "todo owed" })}\n`;
+const QUIET = 200;
 
 // resolves once the watch log holds a line matching re (subscribed before the close starts; bounded)
 const logLine = (re: RegExp, ms = 5_000): Promise<string> => {
@@ -53,7 +59,7 @@ afterEach(() => state.done());
 
 test("a close while the lane's turn runs waits for its answer and closes the lane after it", async () => {
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane(deps(), lane, "closed by the lead");
+  const closing = closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
   await waiting;
   expect(closedVia()).toHaveLength(0);
   appendFileSync(log, answer);
@@ -75,8 +81,23 @@ test("a lane still busy at the bound is not closed: CLOSE_WAITING_LANE, nothing 
   expect(closedVia()).toHaveLength(1);
 });
 
-test("a lane whose turn already ended closes at once", async () => {
+test("a follow-up injected right after the answer is a new turn: the close waits for that one too", async () => {
   appendFileSync(log, answer);
+  const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
+  const closing = closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { quietMs: 60_000, waitMs: 60_000 });
+  await waiting;
+  appendFileSync(log, followUp);
+  const busy = logLine(/CLOSE_WAIT_BUSY talk-lane: a follow-up was injected \(senpi.todo-owed\)/);
+  await busy;
+  expect(closedVia()).toHaveLength(0);
+  appendFileSync(log, oldAnswer());
+  const r = await closing;
+  expect(r.closed).toBe(true);
+  expect(closedVia()).toHaveLength(1);
+});
+
+test("a lane whose turn already ended closes at once", async () => {
+  appendFileSync(log, oldAnswer());
   const r = await closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { waitMs: 60_000 });
   expect(r.closed).toBe(true);
   expect(r.lines.some((l) => l.startsWith("CLOSE_WAITED "))).toBe(false);
@@ -95,6 +116,6 @@ test("the watcher does not settle a claimed lane while its turn runs, and does o
   expect(await watchTick(deps(T0 + 6 * 60_000))).toEqual([]);
   expect(statusOf((await deps().registry.read(lane.key))!)).toBe("done-claimed");
   expect(closedVia()).toHaveLength(0);
-  appendFileSync(log, answer);
+  appendFileSync(log, oldAnswer());
   expect((await watchTick(deps(T0 + 7 * 60_000))).at(-1)).toStartWith("LANE_CLOSED talk-lane");
 });

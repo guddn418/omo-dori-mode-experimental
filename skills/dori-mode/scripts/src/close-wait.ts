@@ -12,15 +12,27 @@ import { watchLog } from "./watch-log.ts";
 // last answer; a close in that moment closed its session mid-turn and the answer ended "aborted" (44 of 68 claimed closes
 // on our accounts, 2026-11-23..30). A close now waits until the lane's turn ended, up to CLOSE_WAIT_MS.
 export const CLOSE_WAIT_MS = 120_000;
+// A turn that ended is often followed at once by one senpi starts itself: its stop hook injects a follow-up (a todo owed,
+// a goal continuation) within half a second in 430 of 2262 follow-ups read in our lanes' logs, 481 within 3 s. So the
+// lane counts as at rest only once its log has been quiet this long since the turn ended.
+export const CLOSE_QUIET_MS = 3_000;
+// Bun's fs.watch folds a write that lands within about a millisecond of a change it already delivered into that change
+// (3 appends 1 ms apart gave 2 events, 2 ms apart 3; bun 1.4.2), and omo writes several entries in a burst as a turn
+// ends: each change is read at once and once more this long after the last change of a burst.
+const TRAIL_MS = 100;
 
-export type LaneRest = { readonly atRest: boolean; readonly why: string; readonly log?: string };
+export type LaneRest = { readonly atRest: boolean; readonly why: string; readonly log?: string; readonly quietMs?: number };
+
+type Tail = { readonly last?: { readonly type: string; readonly customType?: string; readonly role?: string; readonly stopReason?: string }; readonly at?: number };
 
 const CHUNK = 256 * 1024;
 
-// The last message entry of an omo session log, read backwards a chunk at a time (a log runs to many MB and one entry
-// may be larger than a chunk); undefined when there is none or the file cannot be read.
-const lastMessage = (file: string): { readonly role?: string; readonly stopReason?: string } | undefined => {
+// The end of an omo session log, read backwards a chunk at a time (a log runs to many MB and one entry may be larger than
+// a chunk): the last message or injected follow-up (custom_message: in our logs all but one of 2262 such follow-ups
+// after an answer led into the next turn), and the time of the last entry of any kind. Empty when there is none or the file cannot be read.
+const readTail = (file: string): Tail => {
   let fd: number | undefined;
+  let at: number | undefined;
   try {
     fd = openSync(file, "r");
     let end = statSync(file).size;
@@ -36,17 +48,19 @@ const lastMessage = (file: string): { readonly role?: string; readonly stopReaso
       const whole = end > 0 ? lines.slice(1) : lines;
       for (let i = whole.length - 1; i >= 0; i--) {
         const line = whole[i]!;
-        if (!line.includes('"message"')) continue;
+        if (!line.startsWith("{")) continue;
         try {
-          const e = JSON.parse(line) as { type?: string; message?: { role?: string; stopReason?: string } };
-          if (e.type === "message" && e.message) return e.message;
+          const e = JSON.parse(line) as { type?: string; customType?: string; timestamp?: string; message?: { role?: string; stopReason?: string } };
+          if (at === undefined && e.timestamp) at = Date.parse(e.timestamp);
+          if (e.type === "message" && e.message) return { last: { type: "message", ...e.message }, ...(at !== undefined ? { at } : {}) };
+          if (e.type === "custom_message") return { last: { type: "custom_message", ...(e.customType ? { customType: e.customType } : {}) }, ...(at !== undefined ? { at } : {}) };
         } catch {}
       }
       tail = end > 0 ? (lines[0] ?? "") : "";
     }
-    return undefined;
+    return at !== undefined ? { at } : {};
   } catch {
-    return undefined;
+    return {};
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -67,38 +81,49 @@ const laneLog = (deps: FlowDeps, lane: Lane): string | undefined => {
 };
 
 // At rest: the lane's turn ended, read from its session log (the last message is an assistant answer that asks for no
-// tool), so nothing it is writing or running is cut. A lane with no log found is read from its screen (omo's busy mark,
-// submit.ts turnRunning); a lane whose pane is gone has nothing left to cut.
+// tool, and no follow-up was injected after it), so nothing it is writing or running is cut; quietMs is how long the log
+// has been still since. A lane with no log found is read from its screen (omo's busy mark, submit.ts turnRunning); a lane
+// whose pane is gone has nothing left to cut.
 export const laneRest = async (deps: FlowDeps, lane: Lane): Promise<LaneRest> => {
   const log = laneLog(deps, lane);
   if (log) {
-    const m = lastMessage(log);
-    if (!m || (m.role === "assistant" && m.stopReason !== "toolUse")) return { atRest: true, why: "its turn ended", log };
-    if (lane.pane && !(await paneLife(deps.run, lane.pane)).live) return { atRest: true, why: "its pane is gone", log };
-    return { atRest: false, why: m.role === "assistant" ? "its last tool call has not been answered yet" : "it is writing its answer", log };
+    const { last, at } = readTail(log);
+    const quietMs = at === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Date.now() - at);
+    if (!last || (last.type === "message" && last.role === "assistant" && last.stopReason !== "toolUse")) return { atRest: true, why: "its turn ended", log, quietMs };
+    if (lane.pane && !(await paneLife(deps.run, lane.pane)).live) return { atRest: true, why: "its pane is gone", log, quietMs: Number.POSITIVE_INFINITY };
+    const why = last.type === "custom_message" ? `a follow-up was injected (${last.customType ?? "custom"})` : last.role === "assistant" ? "its last tool call has not been answered yet" : "it is writing its answer";
+    return { atRest: false, why, log };
   }
   if (!lane.pane) return { atRest: true, why: "it has no pane" };
   const screen = await captureTmux(deps.run, lane.pane).catch(() => "");
   return turnRunning(screen) ? { atRest: false, why: "its screen shows a running turn" } : { atRest: true, why: "its screen shows no running turn" };
 };
 
-// Waits up to ms for the lane to be at rest: woken by every write to its session log (no polling), and read once more at
-// the bound. A lane with no log cannot be watched, so it is read once.
-export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number): Promise<LaneRest & { readonly waited: boolean; readonly waitedMs: number }> => {
+// Waits up to ms for the lane to be at rest and its log quiet for quietMs: woken by every write to its session log (no
+// polling) and by the end of the quiet time, and read once more at the bound, where a turn that ended counts even if the
+// log was not quiet yet. A lane with no log cannot be watched, so it is read once.
+export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number, quietMs = CLOSE_QUIET_MS): Promise<LaneRest & { readonly waited: boolean; readonly waitedMs: number }> => {
   const first = await laneRest(deps, lane);
   const log = first.log;
-  if (first.atRest || ms <= 0 || !log) return { ...first, waited: false, waitedMs: 0 };
+  const settledNow = (r: LaneRest): boolean => r.atRest && (r.quietMs ?? Number.POSITIVE_INFINITY) >= quietMs;
+  if (settledNow(first) || ms <= 0 || !log) return { ...first, waited: false, waitedMs: 0 };
   const start = Date.now();
-  watchLog(deps.config.watchLog, deps.clock, { source: "close", line: `CLOSE_WAIT_LANE ${lane.key}: ${first.why}; the close waits up to ${Math.round(ms / 1000)} s for its turn to end` });
+  const say = (line: string): void => watchLog(deps.config.watchLog, deps.clock, { source: "close", line });
+  say(`CLOSE_WAIT_LANE ${lane.key}: ${first.atRest ? `its turn ended ${Math.round((first.quietMs ?? 0) / 1000)} s ago, a follow-up may still come` : first.why}; the close waits up to ${Math.round(ms / 1000)} s for its turn to end`);
   const rest = await new Promise<LaneRest>((done) => {
     let settled = false;
     let reading = false;
     let again = false;
+    let busy = !first.atRest;
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    let trail: ReturnType<typeof setTimeout> | undefined;
     const finish = (r: LaneRest): void => {
       if (settled) return;
       settled = true;
       watcher.close();
       clearTimeout(timer);
+      clearTimeout(quiet);
+      clearTimeout(trail);
       done(r);
     };
     const read = async (): Promise<void> => {
@@ -110,13 +135,22 @@ export const waitLaneRest = async (deps: FlowDeps, lane: Lane, ms: number): Prom
       do {
         again = false;
         const r = await laneRest(deps, lane);
-        if (r.atRest) return finish(r);
+        if (settled) return;
+        if (settledNow(r)) return finish(r);
+        clearTimeout(quiet);
+        if (r.atRest) quiet = setTimeout(() => void read(), quietMs - (r.quietMs ?? 0));
+        else if (!busy) say(`CLOSE_WAIT_BUSY ${lane.key}: ${r.why}`);
+        busy = !r.atRest;
       } while (again && !settled);
       reading = false;
     };
-    const watcher = watch(log, () => void read());
+    const watcher = watch(log, () => {
+      void read();
+      clearTimeout(trail);
+      trail = setTimeout(() => void read(), TRAIL_MS);
+    });
     const timer = setTimeout(() => void laneRest(deps, lane).then(finish), ms);
-    // a turn that ended between the first read and the watch
+    // a turn that ended between the first read and the watch, or the quiet time of one that ended just before
     void read();
   });
   return { ...rest, waited: true, waitedMs: Date.now() - start };

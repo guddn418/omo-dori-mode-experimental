@@ -37,7 +37,7 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
 // close waits up to waitMs for the turn to end before it changes anything, and a lane still busy then is refused,
 // CLOSE_WAITING_LANE, nothing changed; force (dori close --force) cuts it. Right before the session closes it waits once
 // more, for a turn begun meanwhile; past the bound there it closes anyway (the summary is posted), CLOSE_CUT_WARN.
-export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number };
+export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number };
 
 export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
   const exists = deps.exists ?? existsSync;
@@ -48,7 +48,7 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   if (ungated.length) return { closed: false, lines: [...lines, ...ungated, `REFUSED ${lane.key}: a PR of a gated repo was not merged through dori merge`] };
   const waitMs = opts.waitMs ?? CLOSE_WAIT_MS;
   if (!opts.force) {
-    const rest = await waitLaneRest(deps, lane, waitMs);
+    const rest = await waitLaneRest(deps, lane, waitMs, opts.quietMs);
     if (!rest.atRest) return { closed: false, lines: [...lines, `CLOSE_WAITING_LANE ${lane.key}: ${rest.why} after ${Math.round(rest.waitedMs / 1000)} s; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`] };
     if (rest.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(rest.waitedMs / 1000)} s: ${rest.why}`);
   }
@@ -163,7 +163,7 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string, summar
   const root = lane.cwd ?? deps.config.defaultCwd;
   const at = iso(deps.clock);
   const receipt = { checks, note, cleanup };
-  const late = opts.force ? undefined : await waitLaneRest(deps, lane, waitMs);
+  const late = opts.force ? undefined : await waitLaneRest(deps, lane, waitMs, opts.quietMs);
   if (late && !late.atRest) warnings.push(`CLOSE_CUT_WARN ${lane.key}: ${late.why} after ${Math.round(late.waitedMs / 1000)} s; closed anyway, its summary was already posted`);
   else if (late?.waited) lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(late.waitedMs / 1000)} s: ${late.why}`);
   // the runtime close and the record take the lane's lifecycle lock together: a revive runs before them (its new pane is
