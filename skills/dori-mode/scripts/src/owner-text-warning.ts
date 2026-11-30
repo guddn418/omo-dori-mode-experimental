@@ -45,6 +45,19 @@ export const kstOwnerProblem = (text: string, locale: string): string | undefine
   return utc && !kst ? "UTC time without a KST time" : undefined;
 };
 
+// A check past its warning period refuses: the line says in Korean what was stopped, why and how to fix it, and goes to
+// the watch log under the command's tag like a warning, so the refusals stay countable (2026-12-01 review, lane
+// ledger-checks-promote). The caller ends the command before anything is sent.
+export const textRefusal = (path: string, where: string, token: string, id: string, problem: string, fix: string): string => {
+  const line = `${token} ${where}: ${problem} (directive ${id}; refused) - ${fix}; nothing was sent`;
+  try {
+    watchLog(path, realClock, { source: where.split(" ")[0] ?? where, line });
+  } catch (e) {
+    console.error(`${token} not written to the watch log ${path}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return line;
+};
+
 // Warning-only rollout: preserve the send and its exit status, and record the same line under the command's tag.
 export const textWarning = (path: string, where: string, token: string, id: string, problem: string): void => {
   const line = `${token} ${where}: ${problem} (directive ${id}; a warning for now, refusal to be reviewed on 2026-12-01)`;

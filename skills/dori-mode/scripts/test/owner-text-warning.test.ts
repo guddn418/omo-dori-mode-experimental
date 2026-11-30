@@ -49,8 +49,8 @@ test("thread opens and renames warn without blocking, even through once()", asyn
   }
 });
 
-for (const [text, locale, pair, warn] of [["Finished", "ko-KR", false, true], ["끝났어", "ko-KR", false, false], ["Finished", "en-US", false, false], ["Finished", "ko-KR", true, false]] as const) {
-  test(`real send preserves success and logs warning=${warn}: ${text} ${locale} pair=${pair}`, async () => {
+for (const [text, locale, pair, refuse] of [["Finished", "ko-KR", false, true], ["끝났어", "ko-KR", false, false], ["Finished", "en-US", false, false], ["Finished", "ko-KR", true, false]] as const) {
+  test(`real send without Hangul to the owner is refused=${refuse}, and logged: ${text} ${locale} pair=${pair}`, async () => {
     const state = withState();
     try {
       const config = join(state.dir, "config.json");
@@ -61,12 +61,13 @@ for (const [text, locale, pair, warn] of [["Finished", "ko-KR", false, true], ["
         "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=owner", "DORI_DISCORD_PAIR_CHANNEL=pair", `DORI_TEST_HTTP=${http}`,
         "bun", "--preload", join(import.meta.dir, "discord-cli-fake.ts"), join(import.meta.dir, "../src/cli.ts"),
         "send", "discord", "--to", pair ? "pair" : "owner", "--text", text, "--no-typing"]));
-      expect(r.code).toBe(0);
-      expect(r.out).toContain("SENT 900");
-      expect(r.err.includes("OWNER_NOT_KOREAN")).toBe(warn);
-      expect(r.err.includes("directive korean-discord")).toBe(warn);
-      expect(existsSync(watch) ? readFileSync(watch, "utf8").includes("send OWNER_NOT_KOREAN") : false).toBe(warn);
-      expect(JSON.parse(readFileSync(http, "utf8")).calls.at(-1).body.content).toBe(text);
+      expect(r.code).toBe(refuse ? 2 : 0);
+      expect(r.out.includes("SENT 900")).toBe(!refuse);
+      expect(r.err.includes("OWNER_NOT_KOREAN send: prose has no Hangul (directive korean-discord; refused)")).toBe(refuse);
+      expect(r.err.includes("한국어로 고쳐 다시 보내")).toBe(refuse);
+      expect(existsSync(watch) ? readFileSync(watch, "utf8").includes("send OWNER_NOT_KOREAN send: prose has no Hangul (directive korean-discord; refused)") : false).toBe(refuse);
+      const posted = existsSync(http) ? JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string }) => c.method === "POST") : [];
+      expect(posted.map((c: { body: { content?: string } }) => c.body.content)).toEqual(refuse ? [] : [text]);
     } finally { state.done(); }
   });
 }
