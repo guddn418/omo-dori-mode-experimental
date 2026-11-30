@@ -156,6 +156,36 @@ test("a conversation the screen alone shows that goes idle just before the bound
   expect(closedVia()).toHaveLength(0);
 });
 
+test("a pane whose agent lookup fails is not taken for gone: a lane in its tool call is not cut, CLOSE_WAITING_LANE", async () => {
+  appendFileSync(log, toolUse);
+  // herdr pane get answers (the pane is there) but pane process-info fails: no proof the agent is gone
+  world.herdrFront = { [lane.pane!]: null };
+  const r = await closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
+  expect(closedVia()).toHaveLength(0);
+});
+
+test("a wait cut short by a revive still checks Done again on the retry, even if the moved lane is quiet at once", async () => {
+  const posts: string[] = [];
+  const d = deps();
+  const session = "1c5d0a3f-2222-4333-8444-a55566667777";
+  writeFileSync(join(sessionDirFor(join(state.dir, "sessions"), "/repo"), `2026-01-01T11-30-00-000Z_${session}.jsonl`), `${JSON.stringify({ type: "session", id: session })}\n${oldAnswer()}`);
+  // the last wait's first read: the lane starts a tool call, so that wait really waits
+  const registry = onRead(d, 0, () => appendFileSync(log, toolUse));
+  const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
+  const closing = closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 30_000 });
+  await waiting;
+  // during that wait the PR is reopened and a revive moves the lane; then the old turn ends
+  world.prState = "OPEN";
+  await d.registry.write({ ...lane, pane: "w:p2", session });
+  appendFileSync(log, answerAt());
+  const r = await closing;
+  expect(r.closed).toBe(false);
+  expect(posts).toEqual([]);
+  expect(closedVia()).toHaveLength(0);
+});
+
 test("the watcher's last wait is as short as its first: a turn begun after the first wait leaves the close to the next pass", async () => {
   const quiet: Lane = { ...lane, thread: "none" };
   await deps().registry.write(quiet);

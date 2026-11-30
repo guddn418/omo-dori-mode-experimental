@@ -126,11 +126,14 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
   };
   const waiting = (why: string): string[] => [...lines, ...warnings, `CLOSE_WAITING_LANE ${lane.key}: ${why}; nothing was closed. Close it again once its turn ended, or dori close ${lane.key} --force to cut it off`];
   let late: Awaited<ReturnType<typeof waitLaneRest>> | undefined;
+  // any last wait that waited, kept across a revive's retry: its Done is checked again even if the retry is quiet at once
+  let waitedAny = false;
   // what ends the close under the lock: torn down, waited for again, or refused (a Done signal gone, another close)
   let outcome: { readonly closed: boolean; readonly lines: string[] } | undefined;
   for (let tries = 0, closed = false; !closed; tries++) {
     const target = (await deps.registry.read(lane.key)) ?? lane;
     late = opts.force ? undefined : await waitLaneRest(deps, target, opts.lastWaitMs ?? CLOSE_WAIT_MS, quietMs);
+    waitedAny ||= Boolean(late?.waited);
     closed = await withLaneLifecycle(deps, lane.key, async () => {
     const fresh = await deps.registry.read(lane.key);
     if (!opts.force) {
@@ -151,7 +154,7 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
       outcome = { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${target.thread} to ${fresh.thread} while the close waited; nothing was posted or closed. Close it again`] };
       return true;
     }
-    if (!opts.force && (late?.waited || current.done !== lane.done)) {
+    if (!opts.force && (waitedAny || current.done !== lane.done)) {
       const again = await verifyDone(deps, current);
       if (!again.checks) {
         outcome = { closed: false, lines: [...lines, ...again.lines] };
