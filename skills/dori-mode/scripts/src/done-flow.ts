@@ -50,12 +50,13 @@ const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<str
     // a manual close got there first and finishes the lane: nothing to tell the lane
     const busy = result.lines.find((l) => l.startsWith("CLOSE_IN_PROGRESS "));
     if (busy) return [busy];
-    // the lane's turn runs on (a follow-up came during the checks): its claim stands and the next pass settles it (review 1 of #542)
-    const running = result.lines.find((l) => l.startsWith("CLOSE_WAITING_LANE "));
+    // the lane's turn runs on (a follow-up came during the checks), or a dori set-thread came while the close ran: its claim
+    // stands and the next pass settles it, with nothing to tell the lane (reviews 1 and 10 of #542)
+    const running = result.lines.find((l) => l.startsWith("CLOSE_WAITING_LANE ") || l.startsWith("CLOSE_THREAD_CHANGED "));
     if (running) {
       await withLaneLifecycle(deps, lane.key, async () => {
         const fresh = await deps.registry.read(lane.key);
-        if (fresh && statusOf(fresh) === "verified-done") await deps.registry.write(withStatus(fresh, "done-claimed", "its turn ran on: the close is left to the next pass", iso(deps.clock)));
+        if (fresh && statusOf(fresh) === "verified-done") await deps.registry.write(withStatus(fresh, "done-claimed", "the close is left to the next pass", iso(deps.clock)));
       });
       return [running];
     }

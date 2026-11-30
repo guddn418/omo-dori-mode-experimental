@@ -86,11 +86,14 @@ const laneLog = (deps: FlowDeps, lane: Lane): string | undefined => {
 };
 
 // Only proof counts as gone (reviews 8 and 9 of #542): a herdr pane herdr says it does not have, an hc terminal hc says
-// is gone (lane-revive.ts paneGoneForSure), a tmux pane with no session or whose program exited. A failed lookup is none.
+// is gone (lane-revive.ts paneGoneForSure), a tmux pane tmux says has no session or whose program exited. A failed lookup
+// is none (review 10 of #542: paneLife reads any failed has-session as gone).
 const goneForSure = async (deps: FlowDeps, pane: string): Promise<boolean> => {
   if (isHerdrPane(pane)) return paneGoneForSure(deps.run, pane);
+  const has = await deps.run(["tmux", "has-session", "-t", `=${pane}`]);
+  if (has.code !== 0) return /can't find session|no server running/.test(has.err);
   const life = await paneLife(deps.run, pane);
-  return !life.live && (life.how === "gone" || life.status >= 0);
+  return !life.live && life.how === "dead" && life.status >= 0;
 };
 
 // a screen that cannot be read (nothing comes back, never omo's own screen) counts as a running turn unless the pane is

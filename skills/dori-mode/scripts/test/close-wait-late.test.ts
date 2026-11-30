@@ -167,33 +167,22 @@ test("a conversation the screen alone shows that goes idle just before the bound
   expect(closedVia()).toHaveLength(0);
 });
 
-test("a pane whose agent lookup fails is not taken for gone: a lane in its tool call is not cut, CLOSE_WAITING_LANE", async () => {
-  appendFileSync(log, toolUse);
-  // herdr pane get answers (the pane is there) but pane process-info fails: no proof the agent is gone
-  world.herdrFront = { [lane.pane!]: null };
-  const r = await closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
-  expect(r.closed).toBe(false);
-  expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
-  expect(closedVia()).toHaveLength(0);
-});
-
-test("an unreadable screen is not taken for an idle one: a lane whose log ended is not closed while its screen cannot be read", async () => {
-  // the read fails (nothing comes back) while the pane is there: a conversation begun by /new may be running in it
-  world.screens[lane.pane!] = "";
-  const r = await closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
-  expect(r.closed).toBe(false);
-  expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
-  expect(closedVia()).toHaveLength(0);
-});
-
-test("a herdr pane get that fails without pane_not_found is not taken for gone: a lane in its tool call is not cut", async () => {
-  appendFileSync(log, toolUse);
+// a probe that fails is no proof of rest (reviews 8 to 10 of #542): only a pane gone for sure skips the wait
+const failing = (pick: (a: readonly string[]) => boolean, out = "") => (d: ReturnType<typeof deps>): typeof d.run => async (argv, opts) => (pick(argv) ? { code: 1, out, err: "probe failed" } : d.run(argv, opts));
+test.each([
+  ["herdr pane process-info", true, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "process-info")],
+  ["herdr pane get", true, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "get")],
+  ["herdr pane read that prints its error", false, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "read", '{"error":{"code":"server_error"}}')],
+  ["herdr pane read that prints nothing", false, "w:p1", failing((a) => a[0] === "herdr" && a[2] === "read")],
+  ["tmux has-session", true, "aoe_talk_lane", failing((a) => a[0] === "tmux" && a[1] === "has-session")],
+] as const)("a failed %s is no proof of rest: the close refuses and cuts nothing", async (_probe, inTool, pane, run) => {
+  if (inTool) appendFileSync(log, toolUse);
   const d = deps();
-  const run: typeof d.run = async (argv, opts) => (argv[0] === "herdr" && argv[1] === "pane" && argv[2] === "get" ? { code: 1, out: "", err: "herdr down" } : d.run(argv, opts));
-  const r = await closeLane({ ...d, run, postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
+  await d.registry.write({ ...lane, pane });
+  const r = await closeLane({ ...d, run: run(d), postInThread: async () => {}, markThreadDone: async () => {} }, { ...lane, pane }, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
-  expect(closedVia()).toHaveLength(0);
+  expect(world.calls.filter((c) => c.includes("close") || c.includes("kill-session"))).toHaveLength(0);
 });
 
 test("a wait cut short by a revive still checks Done again on the retry, even if the moved lane is quiet at once", async () => {
@@ -233,6 +222,20 @@ test("the watcher's last wait is as short as its first: a turn begun after the f
   const registry = new Proxy(d.registry, { get: (t, p) => p === "read" ? async (key: string) => { if (armed) { armed = false; appendFileSync(log, toolUse); } return t.read(key); } : (Reflect.get(t, p) as unknown) instanceof Function ? (Reflect.get(t, p) as (...a: unknown[]) => unknown).bind(t) : Reflect.get(t, p) });
   const out = await watchTick({ ...d, run, registry });
   expect(out.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: its last tool call has not been answered yet after [0-4] s/);
+  expect(statusOf((await deps().registry.read(lane.key))!)).toBe("done-claimed");
+  expect(closedVia()).toHaveLength(0);
+});
+
+test("the watcher leaves a close refused for a changed thread to its next pass: its claim stands, no objection", async () => {
+  await claimDone(deps(), lane, "merged acme/app#1", "Merged.");
+  await watchTick(deps(T0 + 60_000));
+  const d = deps(T0 + 6 * 60_000);
+  let gh = 0;
+  // once the close's own Done check ran (the watcher's second gh pr call), a dori set-thread lands at the next record read
+  const run: typeof d.run = async (argv, opts) => { const out = await d.run(argv, opts); if (argv[0] === "gh" && argv[1] === "pr") gh++; return out; };
+  const moved = new Proxy(d.registry, { get: (r, p) => p === "read" ? async (key: string) => { if (gh === 2) { gh++; const cur = await d.registry.read(key); await d.registry.write({ ...cur!, thread: "discord:1566844859174756999" }); } return r.read(key); } : (Reflect.get(r, p) as unknown) instanceof Function ? (Reflect.get(r, p) as (...x: unknown[]) => unknown).bind(r) : Reflect.get(r, p) });
+  const out = await watchTick({ ...d, run, registry: moved, postInThread: async () => {}, markThreadDone: async () => {} });
+  expect(out.at(-1)).toMatch(/^CLOSE_THREAD_CHANGED talk-lane: /);
   expect(statusOf((await deps().registry.read(lane.key))!)).toBe("done-claimed");
   expect(closedVia()).toHaveLength(0);
 });

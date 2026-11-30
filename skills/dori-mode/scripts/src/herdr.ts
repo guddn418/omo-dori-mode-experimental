@@ -136,7 +136,7 @@ export const herdrRead = async (run: Runner, pane: string, lines?: number): Prom
   if (isHcPane(pane)) return hcRead(run, pane, lines);
   if (lines) return herdrRuntime(run).read(herdrRef(pane), lines).catch(() => "");
   const session = process.env["DORI_HERDR_SESSION"];
-  return (await execOf(run)("herdr", [...(session ? ["--session", session] : []), "pane", "read", pane, "--source", "visible"])).stdout;
+  return execOf(run)("herdr", [...(session ? ["--session", session] : []), "pane", "read", pane, "--source", "visible"]).then((r) => (r.code === 0 ? r.stdout : ""));
 };
 
 // the visible screen with its colours (SGR) kept
