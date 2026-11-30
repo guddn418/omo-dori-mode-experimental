@@ -63,7 +63,7 @@ export const renderBrief = async (deps: FlowDeps, input: LaunchInput): Promise<R
   const plan = planDirectives(raw, ledger, ctx, input.waive, chosen.pick);
   const ui = Boolean(input.ui) || plan.blocks.includes("ui-steps");
   const at = iso(deps.clock);
-  const draft: Lane = { ...draftLane(deps, input), ...(ui ? { ui: true } : {}), ...(ledger.entries.length ? { directives: { applied: plan.applied, waived: plan.waived.map(({ e, reason }) => ({ id: e.id, reason, at })), ...chosen, ledger: ledger.entries.map((e) => e.id) } } : {}) };
+  const draft: Lane = { ...draftLane(deps, input), ...(ui ? { ui: true } : {}), directives: ledger.entries.length ? { applied: plan.applied, waived: plan.waived.map(({ e, reason }) => ({ id: e.id, reason, at })), ...chosen, ledger: ledger.entries.map((e) => e.id) } : { applied: [], waived: [], ledger: [] } };
   const past = await pastSignals(deps, input, draft.cwd ?? deps.config.defaultCwd);
   const tree = await treeContext(deps, draft);
   const skipEight = plan.waived.some(({ e }) => e.block === "eight-steps");

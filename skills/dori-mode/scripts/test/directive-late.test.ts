@@ -47,3 +47,16 @@ test("directive-audit: a local entry the owner said seconds before the lane open
   expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE notyet options-ledger:") && l.includes("not in the ledger when the lane launched"))).toBe(true);
   expect(ids).toEqual(expect.arrayContaining(["had options-ledger", "nextday options-ledger", "legacy docs-same-pr", "notyet docs-same-pr"]));
 });
+
+test("directive-audit: a lane launched while the ledger was empty records that, so an entry added later with an older date is not its gap", async () => {
+  const local = await write("empty.json", JSON.stringify({ entries: [], reviewed: [] }));
+  const deps = await depsFor(world, fakeClock(Date.parse("2026-10-16T06:00:00Z")), state.dir, { directives: { common: "", local }, watchLog: join(state.dir, "watch.log") });
+  const brief = await write("empty-lane.md", fields);
+  const draft = (await renderBrief(deps, { key: "empty-lane", title: "t", brief, done: 'command ["bun","test"]', cwd: "/work/hr35-isaac", goal: "g", noThread: "test lane" })).draft;
+  expect(draft.directives?.ledger).toEqual([]);
+  await deps.registry.write({ ...draft, openedAt: "2026-10-16T06:00:00.000Z" });
+  await Bun.write(local, JSON.stringify({ entries: [{ id: "old-rule", name: "옛 규칙", by: "owner", basis: "fixture basis line", words: "항상 표로 정리해", prompt: "항상 표로 정리한다.", date: "2026-10-01", source: "x", scope: { repos: ["hr35-isaac"] }, mode: "inject" }], reviewed: [] }));
+  const r = await runDirectiveAudit(deps, { since: "2026-10-15T15:00:00.000Z", inbox: await write("inbox.jsonl", ""), owner: "7", dryRun: true });
+  expect(r.gaps.map((g) => `${g.lane} ${g.id}`)).not.toContain("empty-lane old-rule");
+  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE empty-lane old-rule:") && l.includes("not in the ledger when the lane launched"))).toBe(true);
+});
