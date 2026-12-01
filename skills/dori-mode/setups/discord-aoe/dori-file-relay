@@ -25,7 +25,9 @@ a file of the same name there is replaced by the new one. A file is taken only w
 starting with . or ending in .part .tmp .crdownload .swp ~ are skipped, and it must look the same (size, mtime, inode)
 on two scans in a row, be unchanged for DORI_FILE_RELAY_SETTLE_SEC (10) and not be open for writing by any process of
 its account. Scans run every DORI_FILE_RELAY_INTERVAL seconds (10). Delivered: the receiver's lead inbox gets one
-kind "file-delivered" line (dori names, relative path, bytes, sha256; never the content), then the sender's file moves
+kind "file-delivered" line (dori names, relative path, bytes, sha256; never the content; a file in a top folder
+polish-<name>/ is a Korean polish request or its polished answer: the line says so, names ~/outbox/to-<sender>/polish-<name>/
+for the answer and carries "polish": "polish-<name>"), then the sender's file moves
 to ~/outbox/sent/<KST date>/to-<dori>/<path>. The line is written under the receiver's <inbox>.lock, waited for
 DORI_FILE_RELAY_INBOX_WAIT seconds (30; 1 to 60, else --serve refuses to start) at most: while another writer holds it
 longer, or when the line cannot be written, the file stays in the outbox, one RELAY_INBOX_BUSY or RELAY_INBOX_FAILED <dori>
@@ -645,6 +647,11 @@ class Server:
         acct, inbox = self.doris[to]
         path = info["drel"]
         now = time.time()
+        # a file in a polish-<name>/ folder is a Korean polish request or the polished text sent back (ledger
+        # korean-polish-route): the line says so and where the answer goes, so the receiver's lead can act on it at once
+        top = path.split("/")[1:-1][:1]
+        polish = top[0] if top and re.fullmatch(r"polish-.+", top[0]) else ""
+        what = f"윤문 {polish} 파일을 보냈어" if polish else "파일을 보냈어"
         line = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (int(now * 1000) % 1000),
             "id": f"file-delivered-{info['sha256'][:12]}-{int(now)}",
@@ -655,10 +662,14 @@ class Server:
             "bytes": info["bytes"],
             "sha256": info["sha256"],
             "replaced": info["replaced"],
-            "content": (f"{name}가 파일을 보냈어: ~/inbox/{path} ({info['bytes']} B, sha256 {info['sha256'][:12]}…)"
+            "content": (f"{name}가 {what}: ~/inbox/{path} ({info['bytes']} B, sha256 {info['sha256'][:12]}…)"
                         + (", 같은 이름의 옛 파일을 바꿈" if info["replaced"] else "")
+                        + (f". 윤문 부탁이면 윤문해서 ~/outbox/to-{name}/{polish}/ 로 돌려주고, 내가 부탁한 거면 돌아온 윤문본이야"
+                           if polish else "")
                         + ". 파일 내용은 이 줄에 없어."),
         }
+        if polish:
+            line["polish"] = polish
         if not inbox:
             raise RuntimeError("no inbox set")
         call(acct, "inbox", INBOX, [inbox, str(self.inbox_wait)], (json.dumps(line, ensure_ascii=False) + "\n").encode())

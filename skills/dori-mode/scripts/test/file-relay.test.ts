@@ -81,6 +81,28 @@ test("a file in to-<dori> reaches the other's inbox/from-<me>, wakes its lead on
   expect(inbox("za")).toHaveLength(0);
 });
 
+test("a file in a polish-<name> folder wakes the receiver as a polish request with the return folder; any other folder keeps the plain line", async () => {
+  await serve(1);
+  put(home("mo", "outbox", "to-zzangdori", "polish-notice", "original.md"), "지킬 것: 숫자 그대로\n마감 18:00 KST\n\n본문");
+  put(home("mo", "outbox", "to-zzangdori", "deck", "polish-notes.md"), "not a polish folder");
+  put(home("za", "outbox", "to-moodori", "polish-notice", "polished.md"), "윤문본");
+  await serve(2);
+
+  const [ask, plain] = [...inbox("za")].sort((a, b) => a.path.localeCompare(b.path)).reverse();
+  expect(ask).toMatchObject({ kind: "file-delivered", from: "moodori", path: "from-moodori/polish-notice/original.md", polish: "polish-notice" });
+  expect(ask.content).toStartWith("moodori가 윤문 polish-notice 파일을 보냈어: ~/inbox/from-moodori/polish-notice/original.md");
+  expect(ask.content).toContain("윤문 부탁이면 윤문해서 ~/outbox/to-moodori/polish-notice/ 로 돌려주고");
+  expect(plain).toMatchObject({ path: "from-moodori/deck/polish-notes.md" });
+  expect(plain.polish).toBeUndefined();
+  expect(plain.content).toStartWith("moodori가 파일을 보냈어: ");
+  expect(plain.content).not.toContain("윤문");
+
+  const back = inbox("mo");
+  expect(back).toHaveLength(1);
+  expect(back[0]).toMatchObject({ from: "zzangdori", path: "from-zzangdori/polish-notice/polished.md", polish: "polish-notice" });
+  expect(back[0].content).toContain("~/outbox/to-zzangdori/polish-notice/");
+});
+
 test("the subfolder a sent or set-aside file came from stays, so the next file can be copied into it", async () => {
   await serve(1);
   const dir = home("mo", "outbox", "to-yoodori", "nst", "case6");
