@@ -44,6 +44,37 @@ export function relayIsOwnerText(text: string, reference: string, rows: Readonly
   return owner.length > 0 && normalizeKakaoQuote(unquoteRelay(body)) === owner;
 }
 
+// What the sending side can see of that rule before a relay goes out (dori send): a post with a `-# 카톡 근거` line is the
+// owner's quoted words (`> ` lines or a `>>> ` block) and bare reference lines only. The relaying Dori's own words -
+// whom it is for, a summary, times, a note after the reference - make the watcher answer quoted:false and the gate
+// refuse the write (2026-12-02: OkDori's relay 1577522890239377510 with a summary under the quote, YooDori's
+// calendar write refused), so they go in a separate post. The watcher still decides whether the quote is the owner's.
+// A relay is a post whose own text (before dori send adds a --status prefix or a --ping mention) has a line that starts
+// with a citation; a citation inside a sentence or code span explains one and is no relay (review 3 of #548). What goes
+// out is then checked whole, so a prefix in front of a citation-first relay is refused too (review 2 of #548).
+// Mentions typed in front of the citation still make it a relay line.
+const REFERENCE_MARK = /^[ \t]*(?:<@!?[0-9]+>[ \t]*)*-#[ \t]*카톡 근거[ \t]+kakao:[0-9]/;
+export function kakaoRelayProblem(text: string, sent = text): string | undefined {
+  // No exception for code blocks: each one tried let a real relay line through (reviews 5 and 6 of #548). A relay shown
+  // in a code block is refused too; an example uses inline code or <chat>/<log>.
+  if (!text.split("\n").some((line) => REFERENCE_MARK.test(line))) return undefined;
+  // The owner's quoted words may name the mark themselves (review 4 of #548), but the gate asks the watcher about every
+  // kakao:<chat>/<log> in the post, so a real citation anywhere but a bare reference line fails it - quoted or not
+  // (review 5 of #548).
+  let block = false;
+  let quoted = 0;
+  for (const line of sent.split("\n")) {
+    if (REFERENCE_LINE.test(line) || line.trim() === "") continue;
+    const quote = /^[ \t]*>/.test(line);
+    const marked = /-#[ \t]*카톡 근거/.test(line);
+    if (/kakao:[0-9]{1,20}\/[0-9]{1,20}/.test(line)) return !quote && marked ? "a 카톡 근거 line carries more than kakao:<chat>/<log>" : "a citation outside its own 카톡 근거 line";
+    if (!quote && !block) return marked ? "a 카톡 근거 line carries more than kakao:<chat>/<log>" : "words outside the owner's quote";
+    block ||= /^[ \t]*>>>/.test(line);
+    quoted += 1;
+  }
+  return quoted === 0 ? "no quoted owner words" : undefined;
+}
+
 export const lookupKakaoProof = (rows: ReadonlyMap<string, KakaoProofRow>, reference: string): KakaoProofRow | undefined => rows.get(reference);
 
 export function pruneKakaoProof(rows: Map<string, KakaoProofRow>, now: number): void {

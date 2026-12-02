@@ -16,7 +16,8 @@ import { die, envSlackToken, every } from "./cli-context.ts";
 import { makeHandoverDeps } from "./cli-deps-handover.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 import { pairTextWarnings } from "./pair-text-warning.ts";
-import { textWarning } from "./owner-text-warning.ts";
+import { textRefusal, textWarning } from "./owner-text-warning.ts";
+import { kakaoRelayProblem } from "../../setups/discord-aoe/kakao-proof.ts";
 import { updateNoticeProblem } from "./update-notice-warning.ts";
 
 const sendCommand: Command = async (context) => {
@@ -132,13 +133,25 @@ const sendCommand: Command = async (context) => {
       const existing = edit ? await dc.once().call<{ attachments?: unknown[] }>("GET", `/channels/${to}/messages/${edit}`).then((m) => Array.isArray(m.attachments) && m.attachments.length > 0).catch(() => false) : false;
       for (const warning of pairTextWarnings(body, discordFiles.length > 0 || existing)) textWarning(config.watchLog, "send", warning.token, warning.id, warning.problem);
     }
+    // A KakaoTalk relay is the gate's owner basis only when it is his quoted words and reference lines alone
+    // (kakao-proof.ts kakaoRelayProblem): refused before anything is sent, so the receiving Dori never gets one the gate
+    // turns down. What is checked is what goes out - the --status prefix and the --ping mention included (review 1 of
+    // #548) - and an edit too: the gate reads the post as it is at write time.
+    const relay = (content: string): void => {
+      const problem = kakaoRelayProblem(body, content);
+      if (problem) die(textRefusal(config.watchLog, "send", "KAKAO_RELAY_MIXED", "pair-owner-relay", problem,
+        "카톡 중계 글에는 형 원문 인용(> )과 '-# 카톡 근거 kakao:<방>/<글>' 줄만 넣어(--status·--ping도 빼). 받는 도리 이름·요약·누구 말인지는 그 글에 --reply로 따로 보내"), 2);
+    };
     const update = updateNoticeProblem(body, config.update.maintainer);
     const owner = process.env["DORI_DISCORD_CHANNEL"]?.trim();
     if (update && owner && (edit ? to : (thread ?? to)) === owner) textWarning(config.watchLog, "send", "UPDATE_NOTICE_REPEAT", "update-notice-once", update);
     await ownerSpeech(body, "send", () => ownerPlace(dc, edit ? to : (thread ?? to)), discordFiles.map((f) => f.filename));
-    if (edit) await dc.edit(to, edit, text);
-    else {
+    if (edit) {
+      relay(text);
+      await dc.edit(to, edit, text);
+    } else {
       const prepared = await dc.prepare(text, ping);
+      relay(prepared);
       const r = await once(() => dc.post(thread ?? to, prepared, !flags.values["no-typing"], ping, reply, discordFiles, true), prepared);
       if (!r.duplicate) await notePost(thread ?? to, r.id, withFileNames(body, discordFiles));
     }
