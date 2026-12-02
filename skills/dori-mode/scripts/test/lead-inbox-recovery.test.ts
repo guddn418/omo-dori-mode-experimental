@@ -77,13 +77,19 @@ test("a raw inbox row the lead read inside a JSON-escaped tool result is heard",
   const raw = JSON.stringify({ ts: iso(T0 - 20 * MIN), id: "p-escaped", channel_id: "PAIR", scope: "pair-bot", content: "request" });
   appendFileSync(transcript, `${JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "call-read", content: [{ type: "text", text: JSON.stringify(raw) }] } })}\n`);
   expect(await leadInboxTick(deps(T0))).toEqual([]);
+  // an id the read row only quotes in its content is not delivered (review #549)
+  row(T0 - 19 * MIN, "p-quoted");
+  const quoting = JSON.stringify({ id: "p-reader", channel_id: "PAIR", scope: "pair-bot", content: JSON.stringify({ id: "p-quoted" }) });
+  appendFileSync(transcript, `${JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "call-read-2", content: [{ type: "text", text: JSON.stringify(quoting) }] } })}\n`);
+  expect((await leadInboxTick(deps(T0 + MIN)))[0]).toContain("oldest p-quoted");
 });
 
-test("an unheard row that went to a monitor's overflow file is named with that file", async () => {
+test("an unheard row that went to a monitor's overflow file is named with that file, not one that only replies to it", async () => {
   monitors(monitor());
   row(T0 - 20 * MIN, "p-overflow");
-  const overflow = join(state.dir, "sessions", "--home-test-dori--", "extensions", "terminal", "overflow", "mon_A.log");
+  const overflow = join(state.dir, "sessions", "--home-test-dori--", "extensions", "terminal", "overflow", "mon_B.log");
   mkdirSync(join(overflow, ".."), { recursive: true });
+  writeFileSync(join(overflow, "..", "mon_A.log"), `${JSON.stringify({ id: "p-other", reply_to: "p-overflow" })}\n`);
   writeFileSync(overflow, `${JSON.stringify({ id: "p-overflow" })}\n`);
   const out = await leadInboxTick(deps(T0));
   expect(out[0]).toContain(`, in monitor overflow ${overflow}`);

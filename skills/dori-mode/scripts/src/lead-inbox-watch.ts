@@ -16,17 +16,20 @@ export const callsThisDori = (text: string, names: readonly string[], botId: str
 
 type Entry = ReturnType<typeof readManifest>[number] & { readonly deliveryPaused?: boolean };
 
-// The tool-result text that shows raw inbox rows the lead read: as is, or JSON-escaped (\"id\":\"...\") when an eval returned
-// the row as a string (2026-12-02 YooDori read the owner's missed row that way).
+// The tool-result text that shows raw inbox rows the lead read: as is, or inside a JSON string an eval returned (2026-12-02
+// YooDori read the owner's missed row that way). Only the outer string wrappers are decoded, and only down to the first level
+// that holds rows: a row's own content stays escaped, so an id it merely quotes is not taken for a delivered row.
 export const rawRows = (text: string): string[] => {
-  const out: string[] = [];
-  let raw = text;
-  for (let depth = 0; depth < 4; depth++) {
-    if (raw.includes('"channel_id"') && raw.includes('"scope"')) out.push(raw);
-    if (!raw.includes('\\"')) break;
-    raw = raw.replaceAll('\\"', '"');
+  let level: unknown = text;
+  for (let depth = 0; depth < 4 && typeof level === "string"; depth++) {
+    if (level.includes('"channel_id"') && level.includes('"scope"')) return [level];
+    try {
+      level = JSON.parse(level.trim());
+    } catch {
+      return [];
+    }
   }
-  return out;
+  return [];
 };
 
 // owner rows LEAD_OWNER_WAITING verified answered (missed-answers.ts reconcileRows): the lead heard what it answered
@@ -46,7 +49,7 @@ export const overflowWith = (manifestFile: string, id: string): string | undefin
   const dir = join(dirname(manifestFile), "overflow");
   try {
     for (const name of readdirSync(dir).filter((n) => n.endsWith(".log")).sort()) {
-      if (readFileSync(join(dir, name), "utf8").includes(`"${id}"`)) return join(dir, name);
+      if (new RegExp(`"id"\\s*:\\s*"${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).test(readFileSync(join(dir, name), "utf8"))) return join(dir, name);
     }
   } catch {}
   return undefined;
