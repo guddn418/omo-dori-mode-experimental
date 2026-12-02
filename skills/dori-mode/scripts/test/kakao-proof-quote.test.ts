@@ -64,6 +64,8 @@ test.each([
   ["a decorated citation inside a block quote", ">>> 리마인드\n-# 카톡 근거 kakao:100/6 (가족방)", "a 카톡 근거 line carries more than kakao:<chat>/<log>"],
   ["a relay shown inside a code block explains one", "옥돌, 이렇게 보내:\n```\n> 리마인드\n-# 카톡 근거 kakao:100/6\n```", undefined],
   ["a real citation inside the quote, which the gate would also ask about", "> kakao:100/7 이것도 봐\n-# 카톡 근거 kakao:100/6", "a citation outside its own 카톡 근거 line"],
+  ["a code span opened and closed on one line hides nothing after it", "```요약```\n> 리마인드\n-# 카톡 근거 kakao:100/6\n유돌, 일정도 넣어줘.", "words outside the owner's quote"],
+  ["a quoted decorated citation", "> 리마인드\n> -# 카톡 근거 kakao:100/7 (가족방)\n-# 카톡 근거 kakao:100/6", "a citation outside its own 카톡 근거 line"],
 ] as const)("relay before sending: %s", (_label, text, problem) => expect(kakaoRelayProblem(text)).toBe(problem));
 test("a pure relay is refused once a prefix is put in front of it, citation first or quote first", () => {
   for (const body of ["-# 카톡 근거 kakao:100/6\n> 리마인드", "> 리마인드\n-# 카톡 근거 kakao:100/6"]) {
@@ -98,6 +100,12 @@ test("dori send discord refuses a mixed relay before posting and sends a pure on
     expect([explained.code, posts()]).toEqual([0, 1]);
     const mentions = await send("> '-# 카톡 근거' 줄은 그대로 둬\n-# 카톡 근거 kakao:100/6");
     expect([mentions.code, posts()]).toEqual([0, 2]);
+    for (const mixed of ["```요약```\n> 리마인드\n-# 카톡 근거 kakao:100/6\n유돌, 일정도 넣어줘.", "> 리마인드\n> -# 카톡 근거 kakao:100/7 (가족방)\n-# 카톡 근거 kakao:100/6"]) {
+      for (const extra of [[], ["--edit", "555"]]) {
+        const r = await send(mixed, extra);
+        expect([r.code, r.err.includes("KAKAO_RELAY_MIXED send"), posts(), calls("PATCH")]).toEqual([2, true, 2, 0]);
+      }
+    }
     const pure = await send(relay);
     expect([pure.code, posts()]).toEqual([0, 3]);
     const edited = await send(relay, ["--edit", "555"]);

@@ -57,23 +57,26 @@ const REFERENCE_MARK = /^[ \t]*(?:<@!?[0-9]+>[ \t]*)*-#[ \t]*카톡 근거[ \t]+
 export function kakaoRelayProblem(text: string, sent = text): string | undefined {
   // a relay shown inside a code block explains one, like a citation inside a sentence
   let fenced = false;
-  const own = text.split("\n").filter((line) => !(/^[ \t]*```/.test(line) ? (fenced = !fenced, true) : fenced));
+  const own = text.split("\n").filter((line) => {
+    const fences = line.split("```").length - 1;
+    const code = fenced || fences > 0;
+    if (fences % 2 === 1) fenced = !fenced;
+    return !code;
+  });
   if (!own.some((line) => REFERENCE_MARK.test(line))) return undefined;
-  // The owner's quoted words may name the mark themselves (review 4 of #548): a `> ` line is his, and inside a `>>> `
-  // block only a line with a real citation reads as a reference line with more on it.
+  // The owner's quoted words may name the mark themselves (review 4 of #548), but the gate asks the watcher about every
+  // kakao:<chat>/<log> in the post, so a real citation anywhere but a bare reference line fails it - quoted or not
+  // (review 5 of #548).
   let block = false;
   let quoted = 0;
   for (const line of sent.split("\n")) {
     if (REFERENCE_LINE.test(line) || line.trim() === "") continue;
-    const marked = block ? /-#[ \t]*카톡 근거[ \t]+kakao:[0-9]/.test(line) : /-#[ \t]*카톡 근거/.test(line);
-    // the gate asks the watcher about every kakao:<chat>/<log> in the post, so one in his quote fails it too
-    if (/kakao:[0-9]{1,20}\/[0-9]{1,20}/.test(line) && !marked) return "a citation outside its own 카톡 근거 line";
-    if (/^[ \t]*>/.test(line) || (block && !marked)) {
-      block ||= /^[ \t]*>>>/.test(line);
-      quoted += 1;
-      continue;
-    }
-    return marked ? "a 카톡 근거 line carries more than kakao:<chat>/<log>" : "words outside the owner's quote";
+    const quote = /^[ \t]*>/.test(line);
+    const marked = /-#[ \t]*카톡 근거/.test(line);
+    if (/kakao:[0-9]{1,20}\/[0-9]{1,20}/.test(line)) return !quote && marked ? "a 카톡 근거 line carries more than kakao:<chat>/<log>" : "a citation outside its own 카톡 근거 line";
+    if (!quote && !block) return marked ? "a 카톡 근거 line carries more than kakao:<chat>/<log>" : "words outside the owner's quote";
+    block ||= /^[ \t]*>>>/.test(line);
+    quoted += 1;
   }
   return quoted === 0 ? "no quoted owner words" : undefined;
 }
