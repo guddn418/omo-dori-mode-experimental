@@ -56,6 +56,9 @@ test.each([
   ["note after the reference (11/30)", "> 옥돌아 정리해줘\n-# 카톡 근거 kakao:100/6 (송자연 님, 가족방)", "a 카톡 근거 line carries more than kakao:<chat>/<log>"],
   ["reference with no quote", "-# 카톡 근거 kakao:100/6", "no quoted owner words"],
   ["unquoted owner words", "리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6", "words outside the owner's quote"],
+  ["citation first behind a prefix", "<@123> -# 카톡 근거 kakao:100/6\n> 리마인드 일정 잡아줘", "a 카톡 근거 line carries more than kakao:<chat>/<log>"],
+  ["citation first", "-# 카톡 근거 kakao:100/6\n> 리마인드 일정 잡아줘", undefined],
+  ["the form explained, no real citation", "중계 글엔 '-# 카톡 근거 kakao:<방>/<글>' 줄만 넣어", undefined],
 ] as const)("relay before sending: %s", (_label, text, problem) => expect(kakaoRelayProblem(text)).toBe(problem));
 
 test("dori send discord refuses a mixed relay before posting and sends a pure one", async () => {
@@ -75,8 +78,9 @@ test("dori send discord refuses a mixed relay before posting and sends a pure on
     expect(readFileSync(watch, "utf8")).toContain("KAKAO_RELAY_MIXED");
     // what goes out is checked, not --text alone: a status prefix or a ping mention is words outside the quote (review 1 of #548)
     const relay = "> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6";
-    for (const extra of [["--status", "working"], ["--ping", "123"], ["--edit", "555", "--status", "done"]]) {
-      const decorated = await send(relay, extra);
+    for (const [body, extra] of [relay, "-# 카톡 근거 kakao:100/6\n> 리마인드 일정 잡아줘"].flatMap((r) =>
+      [["--status", "working"], ["--ping", "123"], ["--edit", "555", "--status", "done"]].map((e) => [r, e] as const))) {
+      const decorated = await send(body, [...extra]);
       expect([extra.join(" "), decorated.code, decorated.err.includes("KAKAO_RELAY_MIXED send"), posts(), calls("PATCH")]).toEqual([extra.join(" "), 2, true, 0, 0]);
     }
     const pure = await send(relay);
