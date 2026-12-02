@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { shellWords } from "./handover.ts";
 import type { readManifest } from "./handover.ts";
@@ -15,6 +15,42 @@ export const callsThisDori = (text: string, names: readonly string[], botId: str
 };
 
 type Entry = ReturnType<typeof readManifest>[number] & { readonly deliveryPaused?: boolean };
+
+// The tool-result text that shows raw inbox rows the lead read: as is, or JSON-escaped (\"id\":\"...\") when an eval returned
+// the row as a string (2026-12-02 YooDori read the owner's missed row that way).
+export const rawRows = (text: string): string[] => {
+  const out: string[] = [];
+  let raw = text;
+  for (let depth = 0; depth < 4; depth++) {
+    if (raw.includes('"channel_id"') && raw.includes('"scope"')) out.push(raw);
+    if (!raw.includes('\\"')) break;
+    raw = raw.replaceAll('\\"', '"');
+  }
+  return out;
+};
+
+// owner rows LEAD_OWNER_WAITING verified answered (missed-answers.ts reconcileRows): the lead heard what it answered
+export const answeredIds = (stateDir: string): ReadonlySet<string> => {
+  try {
+    const ids = JSON.parse(readFileSync(join(stateDir, "lead-answered.json"), "utf8")) as unknown;
+    return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+};
+
+// A paced monitor event carries a few lines and ends "[N more lines in <session dir>/extensions/terminal/overflow/<monitor>.log]";
+// the rest is only in that file (2026-12-02 YooDori: eight file-delivered rows pushed the owner's message there, #dori-pair
+// 1577599608438128640). The overflow file of this session's monitors that holds the row, if any.
+export const overflowWith = (manifestFile: string, id: string): string | undefined => {
+  const dir = join(dirname(manifestFile), "overflow");
+  try {
+    for (const name of readdirSync(dir).filter((n) => n.endsWith(".log")).sort()) {
+      if (readFileSync(join(dir, name), "utf8").includes(`"${id}"`)) return join(dir, name);
+    }
+  } catch {}
+  return undefined;
+};
 
 const plain = (s: string, n: number): string => s.replace(/\s+/g, " ").replace(/`/g, "'").replaceAll("$(", "$ (").trim().slice(0, n);
 
