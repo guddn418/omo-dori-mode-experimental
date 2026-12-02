@@ -179,40 +179,46 @@ test("hc core restart restores a kept shell and revive resumes its recorded conv
 // 2026-12-02: after a host reboot hc gave Jjangdori's h3-prompt-app (hc:t3m) and GongDori's e7-e2e-plan-exec (hc:t17) back
 // as plain shells, and dori revive <key> failed: the pane table (herdr-sessions.json) only holds a lane's row once something
 // read its session, while the lane record always holds it.
-test("revive <lane key> resumes the lane record's session in its kept hc shell, with or without a pane table row", async () => {
-  for (const row of [undefined, { session: SESSION, cwd: "/other", model: "p/stale", at: new Date(0).toISOString() }]) {
-    // Given: a lane opened through the hc runtime whose core restarted; the pane table has no row for it, or one last
-    // confirmed before the lane opened (another occupant's)
+test("revive <lane key> resumes the lane record's session in its kept hc shell when the pane table has no row for it", async () => {
+  // Given: a lane opened through the hc runtime whose core restarted; the pane table has no row for it
+  const { rig, deps } = setup();
+  const pane = await openAoeSession(rig.run, deps.clock, { backend: "herdr", title: "h3-prompt-app", cwd: "/w", tool: "omo", agentCommand: ["omo"], model: "p/m", workspace: "lanes" });
+  const lane = "7369cf60-f229-43ab-8c11-3e58c21b60da";
+  await deps.registry.write({ key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", openedAt: new Date(0).toISOString(), pane, session: lane, cwd: "/w", model: "p/lane" }, { relocate: true });
+  restartCore(dir);
+  // When
+  const line = await reviveTarget(deps, "h3-prompt-app", "");
+  // Then: the lane's own conversation and model start in that same shell
+  expect(line).toBe(`REVIVE_OK ${pane} session ${lane}`);
+  expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", lane, "--model", "p/lane"]);
+});
+
+test("revive <lane key> keeps the pane's row where there is one: a sync wrote an older session, or the lane was adopted after it", async () => {
+  const [A, B] = ["7369cf60-f229-43ab-8c11-3e58c21b60da", "00287d7b-0078-4110-8b2c-85a85cb2c437"];
+  const agent = "41 Mon Dec  1 00:00:00 2026";
+  for (const how of ["sync", "adopt"] as const) {
     rmSync(join(dir, "herdr-sessions.json"), { force: true });
     const { rig, deps } = setup();
     const pane = await openAoeSession(rig.run, deps.clock, { backend: "herdr", title: "h3-prompt-app", cwd: "/w", tool: "omo", agentCommand: ["omo"], model: "p/m", workspace: "lanes" });
-    const lane = "7369cf60-f229-43ab-8c11-3e58c21b60da";
-    await deps.registry.write({ key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", openedAt: new Date(60_000).toISOString(), pane, session: lane, cwd: "/w", model: "p/lane" }, { relocate: true });
-    if (row) recordHerdrSession(dir, pane, row);
+    const base = { key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", pane, cwd: "/w" };
+    if (how === "sync") {
+      // Given: a lane launched on A whose agent moved to B (dori sync --write put B in the lane record) and then to C,
+      // which the pane's row recorded for the same agent (review 3 of #547)
+      await deps.registry.write({ ...base, openedAt: new Date(1_000).toISOString(), session: A, model: "p/lane" }, { relocate: true });
+      recordHerdrSession(dir, pane, { session: A, cwd: "/w", agent, vetted: true, at: new Date(2_000).toISOString() });
+      await deps.registry.write({ ...(await deps.registry.read(base.key))!, session: B, sessionVia: "env" });
+      recordHerdrSession(dir, pane, { session: SESSION, cwd: "/w2", model: "p/row", agent, vetted: true, at: new Date(3_000).toISOString() });
+    } else {
+      // Given: a pane whose row was read in /w2, adopted as a lane later (a new openedAt, the default cwd, no model) and
+      // synced to the same session (review 4 of #547)
+      recordHerdrSession(dir, pane, { session: SESSION, cwd: "/w2", model: "p/row", agent, vetted: true, at: new Date(1_000).toISOString() });
+      await deps.registry.write({ ...base, openedAt: new Date(5_000).toISOString(), session: SESSION }, { relocate: true });
+    }
     restartCore(dir);
-    // When
-    const line = await reviveTarget(deps, "h3-prompt-app", "");
-    // Then: the lane's own conversation and model start in that same shell
-    expect(line).toBe(`REVIVE_OK ${pane} session ${lane}`);
-    expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", lane, "--model", "p/lane"]);
+    // When / Then: the row's conversation and model come back, as on a pane with no lane
+    expect(await reviveTarget(deps, "h3-prompt-app", "")).toBe(`REVIVE_OK ${pane} session ${SESSION}`);
+    expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", SESSION, "--model", "p/row"]);
   }
-});
-
-test("revive <lane key> keeps the conversation the pane's row saw last over the one a sync wrote to the lane before it", async () => {
-  // Given: a lane launched on A whose agent moved to B (dori sync --write put B in the lane record) and then to C, which
-  // the pane's row recorded for the same agent (review 3 of #547)
-  const { rig, deps } = setup();
-  const pane = await openAoeSession(rig.run, deps.clock, { backend: "herdr", title: "h3-prompt-app", cwd: "/w", tool: "omo", agentCommand: ["omo"], model: "p/m", workspace: "lanes" });
-  const [A, B] = ["7369cf60-f229-43ab-8c11-3e58c21b60da", "00287d7b-0078-4110-8b2c-85a85cb2c437"];
-  const lane = { key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", openedAt: new Date(1_000).toISOString(), pane, session: A, cwd: "/w", model: "p/lane" };
-  await deps.registry.write(lane, { relocate: true });
-  recordHerdrSession(dir, pane, { session: A, cwd: "/w", agent: "41 Mon Dec  1 00:00:00 2026", vetted: true, at: new Date(2_000).toISOString() });
-  await deps.registry.write({ ...(await deps.registry.read(lane.key))!, session: B, sessionVia: "env" });
-  recordHerdrSession(dir, pane, { session: SESSION, cwd: "/w", model: "p/now", agent: "41 Mon Dec  1 00:00:00 2026", vetted: true, at: new Date(3_000).toISOString() });
-  restartCore(dir);
-  // When / Then: the conversation the agent was seen in last comes back, not the one sync recorded before it
-  expect(await reviveTarget(deps, "h3-prompt-app", "")).toBe(`REVIVE_OK ${pane} session ${SESSION}`);
-  expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", SESSION, "--model", "p/now"]);
 });
 
 test("revive names a gone hc terminal and types nothing even when its conversation is recorded", async () => {
