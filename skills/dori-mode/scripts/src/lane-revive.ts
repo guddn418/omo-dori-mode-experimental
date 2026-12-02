@@ -151,7 +151,8 @@ export const paneGoneForSure = async (run: Runner, pane: string): Promise<boolea
 
 // dori revive <lane key | pane>: an open lane's gone pane opens again in a new one (reviveGoneLane); a pane that is still
 // there but whose agent is gone starts its recorded session in place (reviveHerdr): an open lane's own session, cwd and
-// model, unless the pane table's row saw that lane's agent move on; a live agent is never touched.
+// model where the pane table has no row for it or only one from before the lane opened, else that row; a live agent is
+// never touched.
 export const reviveTarget = async (deps: FlowDeps, target: string, prompt: string): Promise<string> => {
   const byKey = LANE_KEY.test(target) ? await deps.registry.read(target) : null;
   const lane = byKey && statusOf(byKey) !== "closed" ? byKey : (await deps.registry.open()).find((l) => l.pane === target);
@@ -160,6 +161,6 @@ export const reviveTarget = async (deps: FlowDeps, target: string, prompt: strin
   const life = await paneLife(deps.run, pane);
   if (life.live) return `REVIVE_ALREADY_RUNNING ${pane}`;
   if (lane && life.how === "gone") return reviveGoneLane(deps, lane, prompt);
-  const recorded = lane?.session ? { session: lane.session, cwd: lane.cwd ?? deps.config.defaultCwd, ...(lane.model ? { model: lane.model } : {}) } : undefined;
+  const recorded = lane?.session ? { session: lane.session, cwd: lane.cwd ?? deps.config.defaultCwd, openedAt: lane.openedAt, ...(lane.model ? { model: lane.model } : {}) } : undefined;
   return reviveHerdr(deps.run, deps.clock, deps.config, pane, prompt, (p, t) => sendVerified(deps.run, deps.clock, deps.config, p, t), process.platform, recorded);
 };
