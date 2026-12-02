@@ -49,14 +49,15 @@ export function relayIsOwnerText(text: string, reference: string, rows: Readonly
 // whom it is for, a summary, times, a note after the reference - make the watcher answer quoted:false and the gate
 // refuse the write (2026-12-02: OkDori's relay 1577522890239377510 with a summary under the quote, YooDori's
 // calendar write refused), so they go in a separate post. The watcher still decides whether the quote is the owner's.
-// Anywhere in a line, not only at its start: a --status prefix or a --ping mention in front of a citation-first relay
-// must not hide it (review 2 of #548). A real citation has digits, so a post explaining the <chat>/<log> form is not one.
-const REFERENCE_MARK = /-#[ \t]*카톡 근거[ \t]+kakao:[0-9]/;
-export function kakaoRelayProblem(text: string): string | undefined {
-  const lines = text.split("\n");
-  const marks = lines.filter((line) => REFERENCE_MARK.test(line));
-  if (marks.length === 0) return undefined;
-  if (marks.some((line) => !REFERENCE_LINE.test(line))) return "a 카톡 근거 line carries more than kakao:<chat>/<log>";
+// A relay is a post whose own text (before dori send adds a --status prefix or a --ping mention) has a line that starts
+// with a citation; a citation inside a sentence or code span explains one and is no relay (review 3 of #548). What goes
+// out is then checked whole, so a prefix in front of a citation-first relay is refused too (review 2 of #548).
+// Mentions typed in front of the citation still make it a relay line.
+const REFERENCE_MARK = /^[ \t]*(?:<@!?[0-9]+>[ \t]*)*-#[ \t]*카톡 근거[ \t]+kakao:[0-9]/;
+export function kakaoRelayProblem(text: string, sent = text): string | undefined {
+  if (!text.split("\n").some((line) => REFERENCE_MARK.test(line))) return undefined;
+  const lines = sent.split("\n");
+  if (lines.some((line) => /-#[ \t]*카톡 근거/.test(line) && !REFERENCE_LINE.test(line))) return "a 카톡 근거 line carries more than kakao:<chat>/<log>";
   let block = false;
   let quoted = 0;
   for (const line of lines) {

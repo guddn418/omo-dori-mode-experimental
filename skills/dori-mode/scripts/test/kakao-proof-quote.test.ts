@@ -59,7 +59,14 @@ test.each([
   ["citation first behind a prefix", "<@123> -# 카톡 근거 kakao:100/6\n> 리마인드 일정 잡아줘", "a 카톡 근거 line carries more than kakao:<chat>/<log>"],
   ["citation first", "-# 카톡 근거 kakao:100/6\n> 리마인드 일정 잡아줘", undefined],
   ["the form explained, no real citation", "중계 글엔 '-# 카톡 근거 kakao:<방>/<글>' 줄만 넣어", undefined],
+  ["a real citation explained inside a sentence", "수돌, 실패한 근거는 `-# 카톡 근거 kakao:100/6`야.", undefined],
 ] as const)("relay before sending: %s", (_label, text, problem) => expect(kakaoRelayProblem(text)).toBe(problem));
+test("a pure relay is refused once a prefix is put in front of it, citation first or quote first", () => {
+  for (const body of ["-# 카톡 근거 kakao:100/6\n> 리마인드", "> 리마인드\n-# 카톡 근거 kakao:100/6"]) {
+    expect(kakaoRelayProblem(body)).toBeUndefined();
+    expect(kakaoRelayProblem(body, `<@123> ${body}`)).toBeDefined();
+  }
+});
 
 test("dori send discord refuses a mixed relay before posting and sends a pure one", async () => {
   const state = withState();
@@ -83,8 +90,10 @@ test("dori send discord refuses a mixed relay before posting and sends a pure on
       const decorated = await send(body, [...extra]);
       expect([extra.join(" "), decorated.code, decorated.err.includes("KAKAO_RELAY_MIXED send"), posts(), calls("PATCH")]).toEqual([extra.join(" "), 2, true, 0, 0]);
     }
+    const explained = await send("수돌, 실패한 근거는 `-# 카톡 근거 kakao:100/6`야.", ["--status", "working"]);
+    expect([explained.code, posts()]).toEqual([0, 1]);
     const pure = await send(relay);
-    expect([pure.code, posts()]).toEqual([0, 1]);
+    expect([pure.code, posts()]).toEqual([0, 2]);
     const edited = await send(relay, ["--edit", "555"]);
     expect([edited.code, calls("PATCH")]).toEqual([0, 1]);
   } finally { state.done(); }
