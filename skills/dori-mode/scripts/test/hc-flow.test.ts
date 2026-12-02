@@ -6,6 +6,7 @@ import { openAoeSession, paneLife } from "../src/aoe.ts";
 import { readFrozen, replacementOf } from "../src/frozen.ts";
 import { ackHandover, handover, type HandoverDeps } from "../src/handover.ts";
 import { recordHerdrSession, reviveHerdr } from "../src/herdr-sessions.ts";
+import { reviveTarget } from "../src/lane-revive.ts";
 import { submitToPane } from "../src/panes.ts";
 import { readRollovers } from "../src/rollover.ts";
 import { procTable } from "../src/session-id.ts";
@@ -173,6 +174,27 @@ test("hc core restart restores a kept shell and revive resumes its recorded conv
   expect(rig.read().sent.at(-1)).toEqual({ id: "t2", text: "[DORI] resume work" });
   expect(await paneLife(rig.run, pane)).toEqual({ live: true });
   expect(rig.read().terminals["t2"]?.labels["dori.group"]).toBe("lead-group");
+});
+
+// 2026-12-02: after a host reboot hc gave Jjangdori's h3-prompt-app (hc:t3m) and GongDori's e7-e2e-plan-exec (hc:t17) back
+// as plain shells, and dori revive <key> failed: the pane table (herdr-sessions.json) only holds a lane's row once something
+// read its session, while the lane record always holds it.
+test("revive <lane key> resumes the lane record's session in its kept hc shell, with or without a pane table row", async () => {
+  for (const row of [undefined, { session: SESSION, cwd: "/other", model: "p/stale", at: new Date(0).toISOString() }]) {
+    // Given: a lane opened through the hc runtime whose core restarted; the pane table has no row for it, or a stale one
+    rmSync(join(dir, "herdr-sessions.json"), { force: true });
+    const { rig, deps } = setup();
+    const pane = await openAoeSession(rig.run, deps.clock, { backend: "herdr", title: "h3-prompt-app", cwd: "/w", tool: "omo", agentCommand: ["omo"], model: "p/m", workspace: "lanes" });
+    const lane = "7369cf60-f229-43ab-8c11-3e58c21b60da";
+    await deps.registry.write({ key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", openedAt: new Date(0).toISOString(), pane, session: lane, cwd: "/w", model: "p/lane" }, { relocate: true });
+    if (row) recordHerdrSession(dir, pane, row);
+    restartCore(dir);
+    // When
+    const line = await reviveTarget(deps, "h3-prompt-app", "");
+    // Then: the lane's own conversation and model start in that same shell
+    expect(line).toBe(`REVIVE_OK ${pane} session ${lane}`);
+    expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", lane, "--model", "p/lane"]);
+  }
 });
 
 test("revive names a gone hc terminal and types nothing even when its conversation is recorded", async () => {
