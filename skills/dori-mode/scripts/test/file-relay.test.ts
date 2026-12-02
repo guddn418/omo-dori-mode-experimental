@@ -1,53 +1,9 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { home, inbox, kst, mode, put, relayLog, root, run, serve, sha, useRelayRig } from "./file-relay-rig.ts";
 
-setDefaultTimeout(30_000); // load-proof: every test here runs dori-file-relay in python3 several times, and each scan walks /proc of every process of this user; a loaded host (40-67 on 20 cores) slows them several times over, so this file, not the suite, gets 30 s
-
-const SCRIPT = join(import.meta.dir, "../../setups/discord-aoe/dori-file-relay");
-let root = "";
-let homes = "";
-
-// Three fake Dori accounts as folders; helpers run as the test user without sudo (DORI_FILE_RELAY_TEST_HOMES).
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "dori-file-relay-"));
-  homes = join(root, "homes");
-  for (const a of ["za", "yo", "mo"]) mkdirSync(join(homes, a, `.${a}`), { recursive: true, mode: 0o700 });
-  mkdirSync(join(root, "tmp"));
-});
-afterEach(() => rmSync(root, { recursive: true, force: true }));
-
-const env = (extra: Record<string, string> = {}) => ({
-  PATH: process.env["PATH"] ?? "/usr/bin:/bin",
-  TMPDIR: join(root, "tmp"),
-  DORI_FILE_RELAY_TEST_HOMES: homes,
-  DORI_FILE_RELAY_STATE: join(root, "state"),
-  DORI_FILE_RELAY_DORIS: "zzangdori=za:~/.za/inbox.jsonl yoodori=yo:~/.yo/inbox.jsonl moodori=mo:~/.mo/inbox.jsonl",
-  DORI_FILE_RELAY_SETTLE_SEC: "0",
-  DORI_FILE_RELAY_INTERVAL: "0",
-  ...extra,
-});
-
-const run = async (args: string[], extra: Record<string, string> = {}) => {
-  const p = Bun.spawn(["/usr/bin/python3", "-I", SCRIPT, ...args], { env: env(extra), stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  return { out, err, code };
-};
-const serve = (cycles: number, extra: Record<string, string> = {}) => run(["--serve", "--cycles", String(cycles)], extra);
-
-const home = (a: string, ...p: string[]) => join(homes, a, ...p);
-const put = (path: string, body: string | Buffer) => {
-  mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
-  writeFileSync(path, body, { mode: 0o600 });
-};
-const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
-const mode = (p: string) => statSync(p).mode & 0o777;
-const kst = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
-const lines = (p: string) => (existsSync(p) ? readFileSync(p, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-const inbox = (a: string) => lines(home(a, `.${a}`, "inbox.jsonl"));
-const relayLog = () => lines(join(root, "state", "relay.log"));
+useRelayRig();
 
 test("a file in to-<dori> reaches the other's inbox/from-<me>, wakes its lead once and moves to sent", async () => {
   expect((await serve(1)).code).toBe(0);
@@ -187,76 +143,4 @@ test("by hand, one file still goes outbox to inbox and an existing dest still ne
   expect((await run(["--replace", "mo", "deck.pdf", "yo", "axmvp/"])).code).toBe(0);
   expect(await run(["mo", "../yo/inbox/axmvp/deck.pdf", "za"])).toMatchObject({ code: 3, out: "RELAY_REFUSED path-escape\n" });
   expect(relayLog().map((r) => r.result)).toEqual(["ok", "refused", "ok", "refused"]);
-});
-
-test("a 3D package 12 folders deep is delivered; the 13th folder is set aside with the limit in its .why", async () => {
-  await serve(1);
-  const to = home("mo", "outbox", "to-yoodori");
-  const urdf = ["excavator-video", "01_3d_assets", "hr35_e7_model", "third_party", "hr35_description", "meshes", "collision"];
-  put(join(to, ...urdf, "boom.stl"), "boom");
-  const twelve = ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12"];
-  put(join(to, ...twelve, "deep.txt"), "deep");
-  put(join(to, ...twelve, "d13", "too.txt"), "too");
-  expect((await serve(2)).code).toBe(0);
-  expect(readFileSync(home("yo", "inbox", "from-moodori", ...urdf, "boom.stl"), "utf8")).toBe("boom");
-  expect(readFileSync(home("yo", "inbox", "from-moodori", ...twelve, "deep.txt"), "utf8")).toBe("deep");
-  expect(existsSync(home("yo", "inbox", "from-moodori", ...twelve, "d13"))).toBe(false);
-  const why = JSON.parse(readFileSync(join(to, ".failed", ...twelve, "d13.why"), "utf8"));
-  expect(why).toMatchObject({ reason: "path-too-deep", max_depth: 12, path: [...twelve, "d13"].join("/") });
-  expect(readFileSync(join(to, ".failed", ...twelve, "d13", "too.txt"), "utf8")).toBe("too");
-  expect(relayLog().filter((r) => r.result === "failed")).toHaveLength(1);
-});
-
-test("DORI_FILE_RELAY_MAX_DEPTH sets the limit", async () => {
-  await serve(1);
-  const to = home("mo", "outbox", "to-yoodori");
-  put(join(to, "a", "b", "ok.txt"), "ok");
-  put(join(to, "a", "b", "c", "no.txt"), "no");
-  expect((await serve(2, { DORI_FILE_RELAY_MAX_DEPTH: "2" })).code).toBe(0);
-  expect(readFileSync(home("yo", "inbox", "from-moodori", "a", "b", "ok.txt"), "utf8")).toBe("ok");
-  expect(JSON.parse(readFileSync(join(to, ".failed", "a", "b", "c.why"), "utf8"))).toMatchObject({ reason: "path-too-deep", max_depth: 2 });
-});
-
-test("a refusal that cannot be set aside is logged once, not on every scan, and set aside once it can be", async () => {
-  await serve(1);
-  const to = home("mo", "outbox", "to-yoodori");
-  writeFileSync(join(to, ".failed"), "in the way", { mode: 0o600 });
-  symlinkSync("/etc/passwd", join(to, "link"));
-  expect((await serve(3)).code).toBe(0);
-  const rows = relayLog().filter((r) => r.src === "mo:outbox/to-yoodori/link");
-  expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ result: "failed", reason: "symlink" });
-  expect(rows[0].failed_move).toBeTruthy();
-  rmSync(join(to, ".failed"));
-  await serve(1);
-  expect(JSON.parse(readFileSync(join(to, ".failed", "link.why"), "utf8")).reason).toBe("symlink");
-});
-
-test("a file that keeps failing to deliver, with .failed in the way, is logged as failed once and set aside once it can be", async () => {
-  await serve(1);
-  const to = home("mo", "outbox", "to-yoodori");
-  writeFileSync(join(to, ".failed"), "in the way", { mode: 0o600 });
-  put(join(to, "locked.pdf"), "locked");
-  chmodSync(join(to, "locked.pdf"), 0o000); // the reader cannot open it: an error, not a refusal
-  expect((await serve(7)).code).toBe(0);
-  const rows = relayLog().filter((r) => r.src === "mo:outbox/to-yoodori/locked.pdf");
-  expect(rows.map((r) => r.result)).toEqual(["error", "error", "failed"]);
-  expect(rows[2].failed_move).toBeTruthy();
-  rmSync(join(to, ".failed"));
-  await serve(4);
-  expect(JSON.parse(readFileSync(join(to, ".failed", "locked.pdf.why"), "utf8")).reason).toStartWith("error x3");
-});
-
-test("a refusal whose .failed move error names a fresh destination each scan is still logged once", async () => {
-  await serve(1);
-  const to = home("mo", "outbox", "to-yoodori");
-  mkdirSync(join(to, ".failed"), { mode: 0o700 });
-  writeFileSync(join(to, ".failed", "link"), "earlier", { mode: 0o600 });
-  chmodSync(join(to, ".failed"), 0o500); // the move picks link-<time>-<random> and is denied
-  symlinkSync("/etc/passwd", join(to, "link"));
-  expect((await serve(3)).code).toBe(0);
-  expect(relayLog().filter((r) => r.src === "mo:outbox/to-yoodori/link")).toHaveLength(1);
-  chmodSync(join(to, ".failed"), 0o700);
-  await serve(1);
-  expect(readdirSync(join(to, ".failed")).filter((n) => n.startsWith("link-") && n.endsWith(".why"))).toHaveLength(1);
 });
