@@ -197,6 +197,21 @@ test("revive <lane key> resumes the lane record's session in its kept hc shell, 
   }
 });
 
+test("revive <lane key> follows a pane row that saw the lane's agent move off the lane's session (/new, /resume)", async () => {
+  // Given: the lane record still names the session it was launched on; the pane row saw that agent switch to SESSION
+  const { rig, deps } = setup();
+  const pane = await openAoeSession(rig.run, deps.clock, { backend: "herdr", title: "h3-prompt-app", cwd: "/w", tool: "omo", agentCommand: ["omo"], model: "p/m", workspace: "lanes" });
+  const lane = "7369cf60-f229-43ab-8c11-3e58c21b60da";
+  await deps.registry.write({ key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", openedAt: new Date(0).toISOString(), pane, session: lane, cwd: "/w", model: "p/lane" }, { relocate: true });
+  recordHerdrSession(dir, pane, { session: SESSION, cwd: "/w", model: "p/now", at: new Date(0).toISOString(), previous: [{ session: lane, cwd: "/w" }] });
+  restartCore(dir);
+  // When
+  const line = await reviveTarget(deps, "h3-prompt-app", "");
+  // Then: the conversation the agent ran last comes back, not the one the lane was launched on
+  expect(line).toBe(`REVIVE_OK ${pane} session ${SESSION}`);
+  expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", SESSION, "--model", "p/now"]);
+});
+
 test("revive names a gone hc terminal and types nothing even when its conversation is recorded", async () => {
   // Given: a recorded conversation whose terminal was removed.
   const { rig, deps } = setup();

@@ -151,7 +151,7 @@ export const paneGoneForSure = async (run: Runner, pane: string): Promise<boolea
 
 // dori revive <lane key | pane>: an open lane's gone pane opens again in a new one (reviveGoneLane); a pane that is still
 // there but whose agent is gone starts its recorded session in place (reviveHerdr): an open lane's own session, cwd and
-// model, else the pane table's row; a live agent is never touched.
+// model, unless the pane table's row saw that lane's agent move on; a live agent is never touched.
 export const reviveTarget = async (deps: FlowDeps, target: string, prompt: string): Promise<string> => {
   const byKey = LANE_KEY.test(target) ? await deps.registry.read(target) : null;
   const lane = byKey && statusOf(byKey) !== "closed" ? byKey : (await deps.registry.open()).find((l) => l.pane === target);

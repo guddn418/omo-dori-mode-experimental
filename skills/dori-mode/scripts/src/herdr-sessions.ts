@@ -165,12 +165,15 @@ export const UNIX_CLEAR = "clear 2>/dev/null || printf '\\033[H\\033[2J\\033[3J'
 // A server that just started spawns its restored panes a second or two later (pane_not_found until then), and herdr 0.9.5
 // itself starts an omo it recognised (as pi) again with --session <its file> (measured 2026-11-03): the pane is waited
 // for, and an agent already running there only gets the prompt.
-// lane: the conversation an open lane's record names (dori revive <lane key>), used over the pane's row: a lane's row is
-// written only once something read its session (background.ts sessionFile), so a lane's kept shell after a host reboot
-// often has none (h3-prompt-app hc:t3m, e7-e2e-plan-exec hc:t17, 2026-12-02). The row's log counts on the same session.
+// lane: the conversation an open lane's record names (dori revive <lane key>). A lane's row is written only once something
+// read its session (background.ts sessionFile), so a lane's kept shell after a host reboot often has none (h3-prompt-app
+// hc:t3m, e7-e2e-plan-exec hc:t17, 2026-12-02): the lane's record is used then. A row that saw the lane's own agent, on
+// the lane's session or moved off it (a /new or /resume keeps the record's session and lists the old one in previous),
+// is the newer word and wins; any other row (another lane's, a reused pane's) gives way to the lane (review 2 of #547).
 export const reviveHerdr = async (run: Runner, clock: Clock, config: Pick<DoriConfig, "stateDir" | "sessionsDir" | "agentCommand" | "defaultModel">, pane: string, prompt: string, type: (pane: string, text: string) => Promise<boolean>, platform: NodeJS.Platform = process.platform, lane?: Pick<HerdrSessionRecord, "session" | "cwd" | "model">): Promise<string> => {
   const row = readHerdrSessions(config.stateDir)[pane];
-  const rec: Pick<HerdrSessionRecord, "session" | "cwd" | "model" | "log"> | undefined = lane ? { ...lane, ...(row?.session === lane.session && row.log ? { log: row.log } : {}) } : row;
+  const sawLane = !!lane && !!row && (row.session === lane.session || !!row.previous?.some((p) => p.session === lane.session));
+  const rec: Pick<HerdrSessionRecord, "session" | "cwd" | "model" | "log"> | undefined = lane && !sawLane ? lane : row;
   if (!rec || !argvSessionId(["--session-id", rec.session])) return `REVIVE_FAIL ${pane}: no omo session recorded for this pane (${file(config.stateDir)})`;
   if (!(await herdrSessions(run)).some((s) => s.pane === pane)) return `REVIVE_FAIL ${pane}: herdr has no such pane (its tab was closed); open a new session instead`;
   for (let i = 0; i < 20 && !(await herdrShellPid(run, pane)); i++) await clock.sleep(1_000);
