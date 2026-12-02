@@ -9,7 +9,7 @@ import { frozenPanes } from "./frozen.ts";
 import { manifestPath, readManifest } from "./handover.ts";
 import { readHerdrSessions, sessionLog } from "./herdr-sessions.ts";
 import { clock, ownerRows, tailOf } from "./lead-limit.ts";
-import { callsThisDori, watchProblem } from "./lead-inbox-watch.ts";
+import { answeredIds, callsThisDori, overflowWith, rawRows, watchProblem } from "./lead-inbox-watch.ts";
 import { sawAnswer } from "./missed-answers.ts";
 import { tokenBotId } from "./messenger/discord.ts";
 import { sendVerified } from "./panes.ts";
@@ -22,16 +22,16 @@ import { handedSession, procEnv, procTable, resolveSession, sessionDirFor } from
 // only the owner's rows and only asks for a reply, so a pair-bot row that never reached the lead went unseen.
 // Each dori watch tick reads, without a model, the session the lead's agent runs now:
 // - heard: an owner, pair or pair-bot row of the last 24 hours, newer than the session, whose own id is in a delivered
-//   monitor event or a raw inbox row in the session's transcript, or whose dori send --reply tool call has a real SENT
-//   receipt (a reply_to id by itself or a queued work-custody record does not count); heard ids persist in lead-inbox.json
-//   across compaction; a card answer redelivered by missedAnswersTick counts through sawAnswer. The first tick with a live
+//   monitor event or a raw (even JSON-escaped) inbox row in the session's transcript, whose dori send --reply has a real SENT
+//   receipt (not a reply_to id alone or a queued work-custody record), or an owner row LEAD_OWNER_WAITING verified answered;
+//   heard ids persist in lead-inbox.json across compaction; a card answer redelivered by missedAnswersTick counts through sawAnswer. The first tick with a live
 //   monitor baselines the existing backlog so only rows that arrive afterwards can alert;
 // - watched: omo's monitor manifest of that session holds a command monitor whose command or absolute shell script names
 //   the inbox file, whose process lives, not suspended, expired or with its delivery paused. /new and /resume select the
 //   transcript omo wrote last, not argv's.
 // LEAD_INBOX_UNHEARD when a row stayed unheard leadInboxMin, else LEAD_INBOX_UNWATCHED when the session had no live inbox
 // monitor for leadInboxMin: one line typed into the lead per incident (the oldest unheard row, or the start of the gap),
-// again after REPEAT_MS while it lasts; a line that did not reach the pane is logged and typed again next tick.
+// again after REPEAT_MS while it lasts (with omo's overflow file when the row is there); a missed line is typed again next tick.
 // LEAD_INBOX_OK once both hold again. A lead a handover froze or is moving is left alone. Only owner-row ids recorded by a
 // successful LEAD_OWNER_WAITING wake are deduped, so a backfilled row with an older timestamp is still reported.
 
@@ -114,7 +114,7 @@ const deliveredIds = (transcript: string): ReadonlySet<string> => {
       if (e.type !== "message" || e.message?.role !== "toolResult") continue;
       for (const part of parts) {
         const text = typeof part === "object" && part !== null && "text" in part && typeof part.text === "string" ? part.text : "";
-        if (text.includes('"channel_id"') && text.includes('"scope"')) collect(text);
+        for (const raw of rawRows(text)) collect(raw);
         if (!/\bSENT \d{6,}\b/.test(text)) continue;
         const cell = /\bEval cell ([\w-]+) \(js\) is completed\./.exec(text)?.[1];
         const target = (e.message.toolCallId ? replyByCall.get(e.message.toolCallId) : undefined) ?? (cell ? replyByCall.get(cell) : undefined);
@@ -191,20 +191,22 @@ export const leadInboxTick = async (deps: FlowDeps, alive: (pid: number) => bool
   const text = readFileSync(file.path, "utf8");
   const start = Date.parse(/"timestamp":"([^"]+)"/.exec(text)?.[1] ?? "");
   const told = ownerWokeIds(deps, pane);
+  const answered = answeredIds(stateDir);
   const rows = inboxRows(tailOf(inbox.path, INBOX_TAIL_BYTES), inbox.ownerId, deps.config.discord.callNames, deps.config.discord.botId || tokenBotId(process.env["DORI_DISCORD_TOKEN"] ?? "") || "");
   const delivered = deliveredIds(text);
   const deliveredText = text.split("\n").filter((line) => !line.includes('"customType":"work-custody"')).join("\n");
   const candidates = rows.filter((r) => now - r.at < DAY_MS && !(r.at < start)).sort((a, b) => a.at - b.at);
   const candidateIds = new Set(candidates.map((r) => r.id));
   const besideLog = join(dirname(file.path), "extensions", "terminal", `${session}.json`);
-  const problem = watchProblem(readManifest(existsSync(besideLog) ? besideLog : manifestPath(sessionsDir, cwd, session)), inbox.path, now, alive);
+  const manifestFile = existsSync(besideLog) ? besideLog : manifestPath(sessionsDir, cwd, session);
+  const problem = watchProblem(readManifest(manifestFile), inbox.path, now, alive);
 
   const old = readMark(deps);
   const sameSession = old?.pane === pane && old.session === session && (old.agentPid === undefined || old.agentPid === file.pid);
   const mark: Mark = sameSession ? { ...old, agentPid: file.pid, log: file.path } : { pane, session, agentPid: file.pid, log: file.path };
   const heard = new Set([...(sameSession ? (old?.heardIds ?? []) : [])].filter((id) => candidateIds.has(id)));
   for (const row of candidates) {
-    if (delivered.has(row.id) || (row.kind === "owner" && told.has(row.id)) || (row.qid && sawAnswer(deliveredText, row.qid))) heard.add(row.id);
+    if (delivered.has(row.id) || (row.kind === "owner" && (told.has(row.id) || answered.has(row.id))) || (row.qid && sawAnswer(deliveredText, row.qid))) heard.add(row.id);
   }
   const baseline = !problem && (!sameSession || old?.baselineDone !== true);
   if (baseline) for (const row of candidates) heard.add(row.id);
@@ -217,11 +219,14 @@ export const leadInboxTick = async (deps: FlowDeps, alive: (pid: number) => bool
   const oldest = unheard[0];
   const newest = unheard.at(-1);
   const watchNote = problem ? `Your session runs no live inbox monitor (${problem}). ` : "";
-  const incident = oldest && newest && now - oldest.at >= wait
+  const due = oldest && newest && now - oldest.at >= wait;
+  const overflow = due ? overflowWith(manifestFile, oldest.id) : undefined;
+  const overflowNote = overflow ? `The oldest was not shown in a monitor event: omo put it in ${overflow} (an event that ends "[N more lines in <file>]"); read that file whenever an event ends that way. ` : "";
+  const incident = due
     ? {
         key: `unheard|${session}|${oldest.id}`,
-        head: `LEAD_INBOX_UNHEARD ${pane} ${unheard.length} inbox row(s) (${counts(unheard)}) never reached session ${session}, oldest ${oldest.id} ${new Date(oldest.at).toISOString()} (${Math.floor((now - oldest.at) / 60_000)} min)${problem ? `, no live inbox monitor (${problem})` : ""}`,
-        text: `[DORI] LEAD_INBOX_UNHEARD: ${unheard.length} inbox row(s) since ${clock(deps, oldest.at)} never reached your session (${counts(unheard)}). ${watchNote}Read them in ${inbox.path} now and act on them (the newest: "${plain(newest.text, 120)}")${problem ? `; then arm a persistent monitor on the inbox again, for example tail -n 0 -F ${inbox.path}` : ""}.`,
+        head: `LEAD_INBOX_UNHEARD ${pane} ${unheard.length} inbox row(s) (${counts(unheard)}) never reached session ${session}, oldest ${oldest.id} ${new Date(oldest.at).toISOString()} (${Math.floor((now - oldest.at) / 60_000)} min)${overflow ? `, in monitor overflow ${overflow}` : ""}${problem ? `, no live inbox monitor (${problem})` : ""}`,
+        text: `[DORI] LEAD_INBOX_UNHEARD: ${unheard.length} inbox row(s) since ${clock(deps, oldest.at)} never reached your session (${counts(unheard)}). ${watchNote}${overflowNote}Read them in ${inbox.path} now and act on them (the newest: "${plain(newest.text, 120)}")${problem ? `; then arm a persistent monitor on the inbox again, for example tail -n 0 -F ${inbox.path}` : ""}.`,
       }
     : problem && missingSince !== undefined && now - missingSince >= wait
       ? {

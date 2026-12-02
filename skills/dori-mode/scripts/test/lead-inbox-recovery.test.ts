@@ -61,6 +61,41 @@ test("reading the missed inbox row with an ordinary tool result ends the alert",
   expect(await leadInboxTick(deps(T0))).toEqual([]);
 });
 
+// 2026-12-02 YooDori: the owner's row 07:06:45Z rode in omo's "[4 more lines in .../overflow/mon_*.log]" of a paced monitor event, the
+// lead read it by hand in an eval that returned the row JSON-stringified, and answered with plain posts in his channel that
+// LEAD_OWNER_WAITING recorded in lead-answered.json; LEAD_INBOX_UNHEARD still rang three times (#dori-pair 1577599608438128640).
+test("an owner row LEAD_OWNER_WAITING recorded as answered is heard", async () => {
+  monitors(monitor());
+  row(T0 - 20 * MIN, "o-answered", { scope: "channel", author_id: OWNER });
+  writeFileSync(join(state.dir, "lead-answered.json"), JSON.stringify(["o-answered"]));
+  expect(await leadInboxTick(deps(T0))).toEqual([]);
+});
+
+test("a raw inbox row the lead read inside a JSON-escaped tool result is heard", async () => {
+  monitors(monitor());
+  row(T0 - 20 * MIN, "p-escaped");
+  const raw = JSON.stringify({ ts: iso(T0 - 20 * MIN), id: "p-escaped", channel_id: "PAIR", scope: "pair-bot", content: "request" });
+  appendFileSync(transcript, `${JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "call-read", content: [{ type: "text", text: JSON.stringify(raw) }] } })}\n`);
+  expect(await leadInboxTick(deps(T0))).toEqual([]);
+  // an id the read row only quotes in its content is not delivered (review #549)
+  row(T0 - 19 * MIN, "p-quoted");
+  const quoting = JSON.stringify({ id: "p-reader", channel_id: "PAIR", scope: "pair-bot", content: JSON.stringify({ id: "p-quoted" }) });
+  appendFileSync(transcript, `${JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "call-read-2", content: [{ type: "text", text: JSON.stringify(quoting) }] } })}\n`);
+  expect((await leadInboxTick(deps(T0 + MIN)))[0]).toContain("oldest p-quoted");
+});
+
+test("an unheard row that went to a monitor's overflow file is named with that file, not one that only replies to it", async () => {
+  monitors(monitor());
+  row(T0 - 20 * MIN, "p-overflow");
+  const overflow = join(state.dir, "sessions", "--home-test-dori--", "extensions", "terminal", "overflow", "mon_B.log");
+  mkdirSync(join(overflow, ".."), { recursive: true });
+  writeFileSync(join(overflow, "..", "mon_A.log"), `${JSON.stringify({ id: "p-other", reply_to: "p-overflow" })}\n`);
+  writeFileSync(overflow, `${JSON.stringify({ id: "p-overflow" })}\n`);
+  const out = await leadInboxTick(deps(T0));
+  expect(out[0]).toContain(`, in monitor overflow ${overflow}`);
+  expect(sent(world)[0]).toContain(`omo put it in ${overflow}`);
+});
+
 test("a queued card answer with qid and interaction id is still unheard", async () => {
   monitors(monitor());
   row(T0 - 20 * MIN, "interaction-q", { kind: "answer", qid: "Q2", answer: "yes", scope: undefined });
