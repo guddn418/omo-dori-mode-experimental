@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { handleKakaoProofRequest } from "../../setups/discord-aoe/kakao-proof.ts";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { handleKakaoProofRequest, kakaoRelayProblem } from "../../setups/discord-aoe/kakao-proof.ts";
+import { run } from "../src/run.ts";
+import { viaEnvFile, withState } from "./fakes.ts";
 
 const REF = "\n-# 카톡 근거 kakao:100/6";
 const ask = (rows: Map<string, unknown>, text: string, log = "6") =>
@@ -40,4 +44,35 @@ test("two cited messages must be the whole post, in the order cited", () => {
 test("a citation the watcher never received makes every citation in the post fail", () => {
   const rows = new Map([["100/6", row("6", "ㅇㅇ")]]);
   expect(ask(rows, "> ㅇㅇ\n-# 카톡 근거 kakao:100/6\n-# 카톡 근거 kakao:100/9")).toMatchObject({ quoted: false });
+});
+
+// The sending side refuses a relay the watcher would answer quoted:false (2026-12-02, OkDori relay 1577522890239377510:
+// a summary under the quote; 2026-11-30 1576968386779545731: a note after the reference). Plain posts are left alone.
+test.each([
+  ["quote and reference only", "> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6", undefined],
+  ["block quote", ">>> alpha\nbeta\n-# 카톡 근거 kakao:100/6\n-# 카톡 근거 kakao:100/7", undefined],
+  ["a post with no reference line", "유돌, 일정 넣어 줘", undefined],
+  ["summary under the quote (12/2)", "> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6\n유돌, 형이 카톡 1:1에서 시킨 거야.", "words outside the owner's quote"],
+  ["note after the reference (11/30)", "> 옥돌아 정리해줘\n-# 카톡 근거 kakao:100/6 (송자연 님, 가족방)", "a 카톡 근거 line carries more than kakao:<chat>/<log>"],
+  ["reference with no quote", "-# 카톡 근거 kakao:100/6", "no quoted owner words"],
+  ["unquoted owner words", "리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6", "words outside the owner's quote"],
+] as const)("relay before sending: %s", (_label, text, problem) => expect(kakaoRelayProblem(text)).toBe(problem));
+
+test("dori send discord refuses a mixed relay before posting and sends a pure one", async () => {
+  const state = withState();
+  try {
+    const watch = join(state.dir, "watch.log");
+    writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir, watchLog: watch, discord: { locale: "ko-KR" } }));
+    const http = join(state.dir, "http.json");
+    const send = (text: string) => run(viaEnvFile(["env", `DORI_CONFIG=${join(state.dir, "config.json")}`, `DORI_STATE_DIR=${state.dir}`,
+      `DORI_ENV_FILE=${join(state.dir, "test.env")}`, "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=owner", "DORI_DISCORD_PAIR_CHANNEL=pair",
+      `DORI_TEST_HTTP=${http}`, "bun", "--preload", join(import.meta.dir, "discord-cli-fake.ts"), join(import.meta.dir, "../src/cli.ts"),
+      "send", "discord", "--to", "pair", "--no-typing", "--text", text]));
+    const posts = () => { try { return JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string }) => c.method === "POST").length; } catch { return 0; } };
+    const mixed = await send("> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6\n유돌, 형이 카톡 1:1에서 시킨 거야.");
+    expect([mixed.code, mixed.err.includes("KAKAO_RELAY_MIXED send"), posts()]).toEqual([2, true, 0]);
+    expect(readFileSync(watch, "utf8")).toContain("KAKAO_RELAY_MIXED");
+    const pure = await send("> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6");
+    expect([pure.code, posts()]).toEqual([0, 1]);
+  } finally { state.done(); }
 });

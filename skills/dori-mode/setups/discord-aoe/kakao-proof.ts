@@ -44,6 +44,31 @@ export function relayIsOwnerText(text: string, reference: string, rows: Readonly
   return owner.length > 0 && normalizeKakaoQuote(unquoteRelay(body)) === owner;
 }
 
+// What the sending side can see of that rule before a relay goes out (dori send): a post with a `-# 카톡 근거` line is the
+// owner's quoted words (`> ` lines or a `>>> ` block) and bare reference lines only. The relaying Dori's own words -
+// whom it is for, a summary, times, a note after the reference - make the watcher answer quoted:false and the gate
+// refuse the write (2026-12-02: OkDori's relay 1577522890239377510 with a summary under the quote, YooDori's
+// calendar write refused), so they go in a separate post. The watcher still decides whether the quote is the owner's.
+const REFERENCE_MARK = /^[ \t]*-#[ \t]*카톡 근거/;
+export function kakaoRelayProblem(text: string): string | undefined {
+  const lines = text.split("\n");
+  const marks = lines.filter((line) => REFERENCE_MARK.test(line));
+  if (marks.length === 0) return undefined;
+  if (marks.some((line) => !REFERENCE_LINE.test(line))) return "a 카톡 근거 line carries more than kakao:<chat>/<log>";
+  let block = false;
+  let quoted = 0;
+  for (const line of lines) {
+    if (REFERENCE_LINE.test(line) || line.trim() === "") continue;
+    if (block || /^[ \t]*>/.test(line)) {
+      block ||= /^[ \t]*>>>/.test(line);
+      quoted += 1;
+      continue;
+    }
+    return "words outside the owner's quote";
+  }
+  return quoted === 0 ? "no quoted owner words" : undefined;
+}
+
 export const lookupKakaoProof = (rows: ReadonlyMap<string, KakaoProofRow>, reference: string): KakaoProofRow | undefined => rows.get(reference);
 
 export function pruneKakaoProof(rows: Map<string, KakaoProofRow>, now: number): void {

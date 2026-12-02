@@ -192,7 +192,7 @@ The CLI also carries the messenger pieces a Dori needs. You can import them as t
 
 | Command | What it does |
 |---|---|
-| `dori send slack\|telegram\|discord --to T --text X [--thread ID] [--edit ID]` | post or edit a message; rate limits are retried, and text containing `$(` is refused; Korean owner prose without Hangul is refused with `OWNER_NOT_KOREAN` (exit 2, nothing sent), UTC times without a KST counterpart warn `OWNER_TIME_NOT_KST` (send continues) |
+| `dori send slack\|telegram\|discord --to T --text X [--thread ID] [--edit ID]` | post or edit a message; rate limits are retried, and text containing `$(` is refused; Korean owner prose without Hangul is refused with `OWNER_NOT_KOREAN` (exit 2, nothing sent), UTC times without a KST counterpart warn `OWNER_TIME_NOT_KST` (send continues); a Discord post with a `-# 카톡 근거` line and anything but `> `-quoted owner words and bare reference lines is refused with `KAKAO_RELAY_MIXED` (exit 2, nothing sent) |
 | `dori send slack --to C --file PATH [--file PATH ...] [--text X] [--thread TS]` | upload up to 10 files (1 GB each) and share them as one Slack message with the text; a missing, empty or too big file is refused before anything is sent |
 | `dori send discord --to T --text X [--thread ID] [--edit ID]` | with `DORI_DISCORD_PAIR_CHANNEL` set, pair posts warn `PAIR_REPORT_SHAPE` for a `[REPORT]` first line and `PAIR_ACK_ONLY` for acknowledgement-only text; sends continue during the warning period until 2026-12-01 |
 | `dori send discord --to T --text X` | a non-maintainer (`update.maintainer: false`) forwarding an update summary to its own owner channel warns `UPDATE_NOTICE_REPEAT`; sends continue during the warning period until 2026-12-01 |
