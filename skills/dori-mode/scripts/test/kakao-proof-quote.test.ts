@@ -64,15 +64,24 @@ test("dori send discord refuses a mixed relay before posting and sends a pure on
     const watch = join(state.dir, "watch.log");
     writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir, watchLog: watch, discord: { locale: "ko-KR" } }));
     const http = join(state.dir, "http.json");
-    const send = (text: string) => run(viaEnvFile(["env", `DORI_CONFIG=${join(state.dir, "config.json")}`, `DORI_STATE_DIR=${state.dir}`,
+    const send = (text: string, extra: string[] = []) => run(viaEnvFile(["env", `DORI_CONFIG=${join(state.dir, "config.json")}`, `DORI_STATE_DIR=${state.dir}`,
       `DORI_ENV_FILE=${join(state.dir, "test.env")}`, "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=owner", "DORI_DISCORD_PAIR_CHANNEL=pair",
       `DORI_TEST_HTTP=${http}`, "bun", "--preload", join(import.meta.dir, "discord-cli-fake.ts"), join(import.meta.dir, "../src/cli.ts"),
-      "send", "discord", "--to", "pair", "--no-typing", "--text", text]));
-    const posts = () => { try { return JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string }) => c.method === "POST").length; } catch { return 0; } };
+      "send", "discord", "--to", "pair", "--no-typing", "--text", text, ...extra]));
+    const calls = (method: string) => { try { return JSON.parse(readFileSync(http, "utf8")).calls.filter((c: { method: string }) => c.method === method).length; } catch { return 0; } };
+    const posts = () => calls("POST");
     const mixed = await send("> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6\n유돌, 형이 카톡 1:1에서 시킨 거야.");
     expect([mixed.code, mixed.err.includes("KAKAO_RELAY_MIXED send"), posts()]).toEqual([2, true, 0]);
     expect(readFileSync(watch, "utf8")).toContain("KAKAO_RELAY_MIXED");
-    const pure = await send("> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6");
+    // what goes out is checked, not --text alone: a status prefix or a ping mention is words outside the quote (review 1 of #548)
+    const relay = "> 리마인드 일정 잡아줘\n-# 카톡 근거 kakao:100/6";
+    for (const extra of [["--status", "working"], ["--ping", "123"], ["--edit", "555", "--status", "done"]]) {
+      const decorated = await send(relay, extra);
+      expect([extra.join(" "), decorated.code, decorated.err.includes("KAKAO_RELAY_MIXED send"), posts(), calls("PATCH")]).toEqual([extra.join(" "), 2, true, 0, 0]);
+    }
+    const pure = await send(relay);
     expect([pure.code, posts()]).toEqual([0, 1]);
+    const edited = await send(relay, ["--edit", "555"]);
+    expect([edited.code, calls("PATCH")]).toEqual([0, 1]);
   } finally { state.done(); }
 });
