@@ -82,10 +82,6 @@ test("a raw inbox row the lead read inside a JSON-escaped tool result is heard",
   const quoting = JSON.stringify({ id: "p-reader", channel_id: "PAIR", scope: "pair-bot", content: JSON.stringify({ id: "p-quoted" }) });
   appendFileSync(transcript, `${JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "call-read-2", content: [{ type: "text", text: JSON.stringify(quoting) }] } })}\n`);
   expect((await leadInboxTick(deps(T0 + MIN)))[0]).toContain("oldest p-quoted");
-  // a result envelope ({ stdout: <row> }) holds the row it read (review #549 r2)
-  const enveloped = JSON.stringify({ stdout: JSON.stringify({ id: "p-quoted", channel_id: "PAIR", scope: "pair-bot" }), exitCode: 0 });
-  appendFileSync(transcript, `${JSON.stringify({ type: "message", message: { role: "toolResult", toolCallId: "call-read-3", content: [{ type: "text", text: enveloped }] } })}\n`);
-  expect(await leadInboxTick(deps(T0 + 2 * MIN))).toEqual([`LEAD_INBOX_OK ${LEAD} session ${SID} hears its inbox again`]);
 });
 
 test("an unheard row that went to a monitor's overflow file is named with that file, not one that only replies to it", async () => {

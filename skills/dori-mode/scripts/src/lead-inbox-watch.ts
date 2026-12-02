@@ -17,20 +17,29 @@ export const callsThisDori = (text: string, names: readonly string[], botId: str
 type Entry = ReturnType<typeof readManifest>[number] & { readonly deliveryPaused?: boolean };
 
 // The tool-result text that shows raw inbox rows the lead read: as is, or inside the JSON strings and result envelopes
-// ({ stdout: ... }) an eval returned (2026-12-02 YooDori read the owner's missed row as a JSON string). The wrappers are
-// unwrapped structurally down to the first level that holds rows; a row's own content stays opaque, so an id it merely
-// quotes is not taken for a delivered row.
+// ({ stdout: ... }) an eval returned (2026-12-02 YooDori read the owner's missed row as a JSON string), also on a line of its
+// own after a text prefix ("Eval cell <id> (js) is completed."). The wrappers are unwrapped structurally down to the first
+// level that holds rows; a row's own content stays opaque, so an id it merely quotes is not taken for a delivered row.
 export const rawRows = (text: string): string[] => {
   const out: string[] = [];
   const walk = (value: unknown, depth: number): void => {
     if (depth > 6) return;
-    if (typeof value === "string") {
-      if (value.includes('"channel_id"') && value.includes('"scope"')) out.push(value);
-      else if (/^["{[]/.test(value.trim())) {
+    // the whole piece, else from its first { or " (a payload after a label on the same line)
+    const json = (s: string): boolean => {
+      const t = s.trim();
+      for (const from of new Set([0, t.indexOf("{"), t.indexOf('"')].filter((i) => i >= 0))) {
+        const piece = t.slice(from);
+        if (!/^["{[]/.test(piece)) continue;
         try {
-          walk(JSON.parse(value.trim()), depth + 1);
+          walk(JSON.parse(piece), depth + 1);
+          return true;
         } catch {}
       }
+      return false;
+    };
+    if (typeof value === "string") {
+      if (value.includes('"channel_id"') && value.includes('"scope"')) out.push(value);
+      else if (!json(value) && value.includes("\n")) for (const line of value.split("\n")) json(line);
     } else if (Array.isArray(value)) for (const item of value) walk(item, depth + 1);
     else if (typeof value === "object" && value !== null) {
       if ("channel_id" in value && "scope" in value) out.push(JSON.stringify(value));

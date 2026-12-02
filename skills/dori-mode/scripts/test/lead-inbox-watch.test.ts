@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { watchProblem } from "../src/lead-inbox-watch.ts";
+import { rawRows, watchProblem } from "../src/lead-inbox-watch.ts";
 import { withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
@@ -141,4 +141,16 @@ test("an assignment before a direct script or interpreter is skipped", () => {
   expect(watchProblem([monitor(`bash -c -e 'bash ${script}'`)], inbox, 0, () => true)).toBeUndefined();
   expect(watchProblem([monitor(`bash -c -o pipefail 'bash ${script}'`)], inbox, 0, () => true)).toBeUndefined();
   expect(watchProblem([monitor(`bash -c 'exec ${script}' -e`)], inbox, 0, () => true)).toBeUndefined();
+});
+
+// review #549: a row the lead read is found in the wrappers an eval puts around it, and an id its content quotes is not
+test("rawRows unwraps JSON strings, result envelopes and prefixed or labelled lines down to the row, keeping its content opaque", () => {
+  const row = JSON.stringify({ id: "p-1", channel_id: "PAIR", scope: "pair-bot", content: JSON.stringify({ id: "p-quoted" }) });
+  const ids = (text: string) => rawRows(text).flatMap((raw) => [...raw.matchAll(/"id"\s*:\s*"([\w-]+)"/g)].map((m) => m[1]));
+  expect(ids(row)).toEqual(["p-1"]);
+  expect(ids(JSON.stringify(row))).toEqual(["p-1"]);
+  expect(ids(JSON.stringify({ stdout: row, exitCode: 0 }))).toEqual(["p-1"]);
+  expect(ids(`Eval cell call-4 (js) is completed.\n${JSON.stringify(row)}`)).toEqual(["p-1"]);
+  expect(ids(`row: ${JSON.stringify(row)}`)).toEqual(["p-1"]);
+  expect(ids("no row here: {\"id\":\"p-2\"}")).toEqual([]);
 });
