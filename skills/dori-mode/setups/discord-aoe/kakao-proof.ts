@@ -55,15 +55,9 @@ export function relayIsOwnerText(text: string, reference: string, rows: Readonly
 // Mentions typed in front of the citation still make it a relay line.
 const REFERENCE_MARK = /^[ \t]*(?:<@!?[0-9]+>[ \t]*)*-#[ \t]*카톡 근거[ \t]+kakao:[0-9]/;
 export function kakaoRelayProblem(text: string, sent = text): string | undefined {
-  // a relay shown inside a code block explains one, like a citation inside a sentence
-  let fenced = false;
-  const own = text.split("\n").filter((line) => {
-    const fences = line.split("```").length - 1;
-    const code = fenced || fences > 0;
-    if (fences % 2 === 1) fenced = !fenced;
-    return !code;
-  });
-  if (!own.some((line) => REFERENCE_MARK.test(line))) return undefined;
+  // No exception for code blocks: each one tried let a real relay line through (reviews 5 and 6 of #548). A relay shown
+  // in a code block is refused too; an example uses inline code or <chat>/<log>.
+  if (!text.split("\n").some((line) => REFERENCE_MARK.test(line))) return undefined;
   // The owner's quoted words may name the mark themselves (review 4 of #548), but the gate asks the watcher about every
   // kakao:<chat>/<log> in the post, so a real citation anywhere but a bare reference line fails it - quoted or not
   // (review 5 of #548).
