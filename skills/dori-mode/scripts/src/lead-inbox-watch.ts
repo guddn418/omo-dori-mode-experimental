@@ -16,20 +16,29 @@ export const callsThisDori = (text: string, names: readonly string[], botId: str
 
 type Entry = ReturnType<typeof readManifest>[number] & { readonly deliveryPaused?: boolean };
 
-// The tool-result text that shows raw inbox rows the lead read: as is, or inside a JSON string an eval returned (2026-12-02
-// YooDori read the owner's missed row that way). Only the outer string wrappers are decoded, and only down to the first level
-// that holds rows: a row's own content stays escaped, so an id it merely quotes is not taken for a delivered row.
+// The tool-result text that shows raw inbox rows the lead read: as is, or inside the JSON strings and result envelopes
+// ({ stdout: ... }) an eval returned (2026-12-02 YooDori read the owner's missed row as a JSON string). The wrappers are
+// unwrapped structurally down to the first level that holds rows; a row's own content stays opaque, so an id it merely
+// quotes is not taken for a delivered row.
 export const rawRows = (text: string): string[] => {
-  let level: unknown = text;
-  for (let depth = 0; depth < 4 && typeof level === "string"; depth++) {
-    if (level.includes('"channel_id"') && level.includes('"scope"')) return [level];
-    try {
-      level = JSON.parse(level.trim());
-    } catch {
-      return [];
+  const out: string[] = [];
+  const walk = (value: unknown, depth: number): void => {
+    if (depth > 6) return;
+    if (typeof value === "string") {
+      if (value.includes('"channel_id"') && value.includes('"scope"')) out.push(value);
+      else if (/^["{[]/.test(value.trim())) {
+        try {
+          walk(JSON.parse(value.trim()), depth + 1);
+        } catch {}
+      }
+    } else if (Array.isArray(value)) for (const item of value) walk(item, depth + 1);
+    else if (typeof value === "object" && value !== null) {
+      if ("channel_id" in value && "scope" in value) out.push(JSON.stringify(value));
+      else for (const item of Object.values(value)) walk(item, depth + 1);
     }
-  }
-  return [];
+  };
+  walk(text, 0);
+  return out;
 };
 
 // owner rows LEAD_OWNER_WAITING verified answered (missed-answers.ts reconcileRows): the lead heard what it answered
