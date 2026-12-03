@@ -3,6 +3,7 @@ import { messageLines } from "./directive-hints.ts";
 import { realClock } from "./run.ts";
 import { fetchHttp } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
+import { slackIdentity } from "./messenger/slack-identity.ts";
 import { pollSlackInbound } from "./messenger/slack-inbound.ts";
 import { envInt, fileTgInboundStore, telegramInboundLoop, writeLineSync } from "./messenger/telegram-inbound.ts";
 import { formatTelegramInbound } from "./messenger/telegram-line.ts";
@@ -103,15 +104,15 @@ const inboundCommand: Command = async (context) => {
   const auth = { token: envSlackToken(), cookie: process.env["DORI_SLACK_COOKIE"] };
   const ledger = new ThreadLedger(`${config.stateDir}/slack-threads.json`);
   const slack = new Slack(fetchHttp, realClock, auth, process.env["DORI_SLACK_API"]?.trim() || undefined, ledger);
-  const me = String((await slack.call("auth.test", {}))["user_id"] ?? die("auth.test returned no user_id"));
-  console.log("INBOUND_READY slack");
   const told = new Set<string>();
   const warn = (message: string) => {
     if (!told.has(message)) console.log(`WARN ${message}`.slice(0, 300));
     told.add(message);
   };
+  const self = await slackIdentity(slack, warn);
+  console.log("INBOUND_READY slack");
   await every(minutes, async () => {
-    for (const i of await pollSlackInbound(slack, ledger, { selfUserId: me, warn })) {
+    for (const i of await pollSlackInbound(slack, ledger, { ...self, warn })) {
       const context = i.root ? ` root=${JSON.stringify(i.root)} recent=${JSON.stringify(i.recent ?? [])}` : "";
       console.log(`INBOUND ${i.source} ${i.channel} ${i.threadTs ?? "-"} ${i.ts || "-"} ${i.user ?? "-"} ${JSON.stringify(i.text ?? "")}${context}`);
     }

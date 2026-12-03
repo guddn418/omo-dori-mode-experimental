@@ -166,7 +166,7 @@ test("a DM to the bot is acked, becomes one inbox row and one SLACK_MSG line, an
   expect(slack.calls.filter((c) => c.method === "chat.postMessage")).toEqual([{ method: "chat.postMessage", auth: `Bearer ${BOT}`, body: { channel: "C1", text: "네, 확인할게요", thread_ts: "1700000000.000200" } }]);
 });
 
-test("a mention seen twice and retried is one row; bot, own, edited and unaddressed messages do not wake the lead; a reply in the Dori's own thread does", async () => {
+test("a mention seen twice and retried is one row; userless bot, own, edited and unaddressed messages do not wake the lead; another agent's mention (upstream #308) and a reply in the Dori's own thread do", async () => {
   // Given a thread the Dori posted in (recorded by dori send slack)
   const slack = fakeSlack();
   const w = await watcher(slack, [{ channel: "C1", rootTs: "1700000000.000500", seenTs: "1700000000.000500" }]);
@@ -178,23 +178,25 @@ test("a mention seen twice and retried is one row; bot, own, edited and unaddres
   slack.event({ type: "message", channel: "C1", user: "UGUEST", text: "다른 사람끼리 수다", ts: "1700000000.000310" });
   slack.event({ type: "message", subtype: "bot_message", bot_id: "BX", channel: "C1", text: "bot", ts: "1700000000.000320" });
   slack.event({ type: "message", channel: "C1", user: "UBOT", bot_id: "BBOT", text: "my own reply", ts: "1700000000.000330" });
+  slack.event({ type: "message", channel: "C1", user: "UALIAS", bot_id: "BBOT", text: "<@UBOT> my own bot under another user", ts: "1700000000.000331" });
   slack.event({ type: "message", channel: "C1", user: "UOTHERAPP", bot_id: "BOTHER", text: "<@UBOT> ping from another app", ts: "1700000000.000335" });
   slack.event({ type: "message", subtype: "message_changed", channel: "C1", ts: "1700000000.000340" });
   slack.event({ type: "message", channel: "C1", user: "UGUEST", text: "태그 없이 스레드 답", ts: "1700000000.000600", thread_ts: "1700000000.000500" });
-  await slack.until("the own-thread SLACK_MSG", () => w.msgs().length === 2);
+  await slack.until("the own-thread SLACK_MSG", () => w.msgs().length === 3);
   // Then
   expect(slack.acks).toContain("env-retry");
   expect(w.rows().map((r) => [r["id"], r["addressed"], r["reply_thread"]])).toEqual([
     ["1700000000.000300", "mention", "1700000000.000300"],
     ["1700000000.000310", null, "1700000000.000310"],
+    ["1700000000.000335", "mention", "1700000000.000335"],
     ["1700000000.000600", "own-thread", "1700000000.000500"],
   ]);
-  expect(w.msgs()).toEqual(["SLACK_MSG C1 1700000000.000300 mention name-UGUEST: <@UBOT> 자료 있어?", "SLACK_MSG C1 1700000000.000500 own-thread name-UGUEST: 태그 없이 스레드 답"]);
-  // eyes on the two addressed messages, once each, and on nothing else
-  expect(slack.calls.filter((c) => c.method === "reactions.add").map((c) => c.body["timestamp"])).toEqual(["1700000000.000300", "1700000000.000600"]);
+  expect(w.msgs()).toEqual(["SLACK_MSG C1 1700000000.000300 mention name-UGUEST: <@UBOT> 자료 있어?", "SLACK_MSG C1 1700000000.000335 mention name-UOTHERAPP: <@UBOT> ping from another app", "SLACK_MSG C1 1700000000.000500 own-thread name-UGUEST: 태그 없이 스레드 답"]);
+  // eyes on the three addressed messages, once each, and on nothing else
+  expect(slack.calls.filter((c) => c.method === "reactions.add").map((c) => c.body["timestamp"])).toEqual(["1700000000.000300", "1700000000.000335", "1700000000.000600"]);
 });
 
-test("a channel message that calls the Dori by name (DORI_SLACK_MENTION) wakes the lead as name and gets eyes; other people's talk and bots' posts with the name do not", async () => {
+test("a channel message that calls the Dori by name (DORI_SLACK_MENTION) wakes the lead as name and gets eyes, from a person or another agent (upstream #308); other people's talk does not", async () => {
   // Given okdori's names, as the owner wrote at 00:19 KST without an @
   const slack = fakeSlack();
   const w = await watcher(slack, [], 30_000, { DORI_SLACK_MENTION: "옥돌|옥도리|okdori" });
@@ -203,15 +205,16 @@ test("a channel message that calls the Dori by name (DORI_SLACK_MENTION) wakes t
   slack.event({ type: "message", channel_type: "channel", channel: "C1", user: "UGUEST", text: "점심 뭐 먹지", ts: "1700000000.000810" });
   slack.event({ type: "message", channel_type: "channel", channel: "C1", user: "UOTHERAPP", bot_id: "BOTHER", text: "okdori status ping", ts: "1700000000.000820" });
   slack.event({ type: "message", channel_type: "channel", channel: "C1", user: "UGUEST", text: "OkDori, 자료 있어?", ts: "1700000000.000830" });
-  await slack.until("two name SLACK_MSG lines", () => w.msgs().length === 2);
+  await slack.until("three name SLACK_MSG lines", () => w.msgs().length === 3);
   // Then
   expect(w.rows().map((r) => [r["id"], r["addressed"], r["mentions_self"]])).toEqual([
     ["1700000000.000800", "name", true],
     ["1700000000.000810", null, false],
+    ["1700000000.000820", "name", true],
     ["1700000000.000830", "name", true],
   ]);
-  expect(w.msgs()).toEqual(["SLACK_MSG C1 1700000000.000800 name name-UOWNER (owner): 옥돌아 들리면 대답해봐", "SLACK_MSG C1 1700000000.000830 name name-UGUEST: OkDori, 자료 있어?"]);
-  expect(slack.calls.filter((c) => c.method === "reactions.add").map((c) => c.body["timestamp"])).toEqual(["1700000000.000800", "1700000000.000830"]);
+  expect(w.msgs()).toEqual(["SLACK_MSG C1 1700000000.000800 name name-UOWNER (owner): 옥돌아 들리면 대답해봐", "SLACK_MSG C1 1700000000.000820 name name-UOTHERAPP: okdori status ping", "SLACK_MSG C1 1700000000.000830 name name-UGUEST: OkDori, 자료 있어?"]);
+  expect(slack.calls.filter((c) => c.method === "reactions.add").map((c) => c.body["timestamp"])).toEqual(["1700000000.000800", "1700000000.000820", "1700000000.000830"]);
 });
 
 test("a reactions.add that never answers holds neither its message's SLACK_MSG nor the messages after it", async () => {
