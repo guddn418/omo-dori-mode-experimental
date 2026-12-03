@@ -29,11 +29,14 @@ export const cwdChoices = async (registry: Scan, defaultCwd: string): Promise<st
   return `no --cwd; say where the change lives and run it again with ${choices.join(", or ")}`;
 };
 
+// One folder wherever dori runs: on Windows only C:\\repo or UNC \\\\host\\share (\\repo and C:repo hang on the current drive or folder)
+export const qualifiedPlace = (c: string, platform: NodeJS.Platform = process.platform): boolean => (platform === "win32" ? /^([A-Za-z]:[\\/]|[\\/]{2})/.test(c) : isAbsolute(c));
+
 // A hint, never a reason to lose the refusal: a scan that fails offers defaultCwd alone, and a place counts only from a
 // record with a string timestamp, only when absolute (a relative one's base is unknown) and only as a folder stat reads
 const recentPlaces = async (registry: Scan, defaultCwd: string): Promise<string[]> => {
   const lanes = await registry.scan().then((s) => s.lanes, () => []);
-  const placed = lanes.filter((l) => typeof l.openedAt === "string" && typeof l.cwd === "string" && isAbsolute(l.cwd) && l.cwd !== defaultCwd);
+  const placed = lanes.filter((l) => typeof l.openedAt === "string" && typeof l.cwd === "string" && qualifiedPlace(l.cwd) && l.cwd !== defaultCwd);
   const isDir = (c: string): boolean => {
     try {
       return statSync(c).isDirectory();

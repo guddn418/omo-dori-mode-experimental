@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import { addItem, BacklogError, readItem } from "../src/backlog.ts";
 import { pasteQuote } from "../src/powershell.ts";
+import { qualifiedPlace } from "../src/cli-context.ts";
 import { run } from "../src/run.ts";
 import { viaEnvFile } from "./fakes.ts";
 
@@ -81,4 +82,11 @@ test("a place to paste is quoted for the shell of its platform", () => {
   expect(pasteQuote(odd, "win32")).toBe("'C:\\work\\it''s \u2019\u2019 ; Write-Output injected; #'");
   expect(pasteQuote("/w/it's", "linux")).toBe("'/w/it'\\''s'");
   expect(pasteQuote("/w/repo", "linux")).toBe("/w/repo");
+});
+
+// A recent lane's place is suggested only when it names one folder wherever dori runs: on Windows a drive-rooted \\repo
+// or a drive-relative C:repo depends on the current drive or folder, so only C:\\repo and UNC \\\\host\\share count
+test("only a fully qualified place is a suggestion", () => {
+  expect(["C:\\repo", "c:/repo", "\\\\host\\share\\repo", "\\repo", "/repo", "C:repo", "repo"].map((c) => qualifiedPlace(c, "win32"))).toEqual([true, true, true, false, false, false, false]);
+  expect(["/repo", "repo", "./repo"].map((c) => qualifiedPlace(c, "linux"))).toEqual([true, false, false]);
 });
