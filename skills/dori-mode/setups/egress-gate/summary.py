@@ -24,10 +24,11 @@ SECRET = re.compile(r"[\w-]{23,28}\.[\w-]{6}\.[\w-]{27,}|ya29\.[\w.-]+|1//[\w-]{
 
 def redact(text: str, *known: str) -> str:
     """The post and its attachment are read by people: never a credential, the gate's own secrets first (the
-    longest first, so one that holds another goes whole)."""
+    longest first, so one that holds another goes whole). A secret matches with any whitespace between its parts: a
+    title holds a many-line key as written or with its lines joined by spaces, tabs or CRLF."""
     for secret in sorted(known, key=len, reverse=True):
-        if secret:
-            text = text.replace(secret, "[가림]")
+        if parts := secret.split():
+            text = re.sub(r"\s+".join(map(re.escape, parts)), "[가림]", text)
     return SECRET.sub("[가림]", text)
 
 
@@ -68,7 +69,8 @@ def gate_secrets(config: dict) -> list:
         client = json.loads((state / "client_secret.json").read_text())
         known.append(str(client.get("installed", client).get("client_secret") or ""))
     known += [str(json.loads(path.read_text()).get("refresh_token") or "") for path in sorted(state.glob("*-token.json"))]
-    # A title holds a many-line secret (the private key) as written or with its lines joined: each line goes on its own.
+    # A title may hold only part of a many-line secret (the private key): each line long enough to be key material
+    # goes on its own too; redact() takes the whole key however its lines are joined.
     known += [line.strip() for secret in known if "\n" in secret for line in secret.splitlines() if len(line.strip()) >= 16]
     return [secret for secret in known if secret]
 

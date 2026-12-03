@@ -3756,8 +3756,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.approval()
         # Built from pieces, body not key-shaped: a whole key literal in the tree sets off secret scanners.
         label = "OPENSSH " + "PRIVATE KEY"
-        lines = ["-----BEGIN " + label + "-----", "notakey-alpha-" + "q" * 30, "notakey-bravo-" + "z" * 30,
-                 "-----END " + label + "-----"]
+        # Review 3 of #554: a short last body line, and the lines joined by any whitespace, not only spaces.
+        body = ["notakey-alpha-" + "q" * 30, "notakey-bravo-" + "z" * 30, "nk" + "9w=="]
+        lines = ["-----BEGIN " + label + "-----", *body, "-----END " + label + "-----"]
         (self.state / "vault-key").write_text("\n".join(lines) + "\n")
         self.config["vault"] = {"dir": str(self.state / "vault.git"), "ssh_key": str(self.state / "vault-key"),
                                 "allowed_prefix": "Notes"}
@@ -3765,14 +3766,19 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.write_day([{"id": f"c{i}", "ts": (now - dt.timedelta(hours=1, seconds=-i)).isoformat(), "uid": 1004,
                          "api": "drive", "op": "files.create", "method": "POST", "status": 200,
                          "resource": {"id": f"file{i}", "name": "key " + title}, "folders": [], "snapshot": None,
-                         "restorable": False} for i, title in enumerate(["\n".join(lines), " ".join(lines)])])
+                         "restorable": False}
+                        for i, title in enumerate([sep.join(lines) for sep in ("\n", " ", "\t", "\r\n")]
+                                                  + ["only " + body[-1] + " alone"])])
         with contextlib.redirect_stdout(io.StringIO()):
             await asyncio.to_thread(summary.post_summary, self.config, 24)
         (message,) = self.attachments
         (attachment,) = self.attachments[message].values()
-        # Then: no line of the key, nor the head a shortened title keeps, is in the post or the attachment.
+        # Then: no line of the key, nor the head a shortened title keeps, is in the post or the attachment; a short
+        # line seen apart from the key is not a secret and stays.
+        self.assertEqual(attachment.count(body[-1]), 1)
+        self.assertIn("only " + body[-1] + " alone", attachment)
         for text in (self.cards[message], attachment):
-            for line in lines[1:3]:
+            for line in body[:2]:
                 self.assertNotIn(line[:12], text)
 
     async def test_summary_keeps_a_discord_port_path_only_when_it_is_the_discord_api(self):
