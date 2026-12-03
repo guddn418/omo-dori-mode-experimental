@@ -131,7 +131,8 @@ export const credsFrom = (out: string): [string, string] | null => {
   return id && pw ? [id, pw] : null;
 };
 
-export type KeepState = { fails: number };
+// stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
+export type KeepState = { fails: number; stopped?: boolean };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
@@ -163,7 +164,7 @@ const linkBack = async (d: KeepDeps, since: number, sent: boolean): Promise<Link
 // One check; returns how long to wait before the next. A login that throws counts as a failed attempt, so a broken
 // path (tunnel, page) still stops at maxFails instead of trying the account every minute.
 export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date): Promise<number> {
-  if (!inWindow(now, o) || (await d.paused())) return o.intervalMs;
+  if (!inWindow(now, o) || s.stopped || (await d.paused())) return o.intervalMs;
   const state = await d.state();
   if (state === "UP") {
     if (s.fails) d.log(`UP after ${s.fails} failed round${s.fails > 1 ? "s" : ""}`);
@@ -194,8 +195,11 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   // The portal got the account (or the MOTP code) and the round still failed: maybe a wrong password or code, which the
   // portal counts toward locking the account. So no check logs in again until someone looked and removed pauseFile.
   if (failedAfterSend && !link.up) {
-    await d.stop(`RELOGIN ${r}`);
-    d.log(`STOP the account was sent and the VPN did not come up; no login until ${o.pauseFile} is removed`);
+    const unsaved = await d.stop(`RELOGIN ${r}`).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
+    if (unsaved) {
+      s.stopped = true; // fail closed: no pauseFile, so this keep itself logs in no more
+      d.log(`STOP_NOT_SAVED ${o.pauseFile} (${unsaved}): the account was sent and the VPN did not come up; no login until this keep is restarted`);
+    } else d.log(`STOP the account was sent and the VPN did not come up; no login until ${o.pauseFile} is removed`);
     s.fails = 0;
     return o.intervalMs;
   }
@@ -252,8 +256,9 @@ const loginPage = async (send: Send, frame: Frame, clock: Clock): Promise<number
 
 // The Secuway portal: agent check page -> login.jsp (account) -> flag3_cert (MOTP) -> bookmark. "OK" only at the
 // bookmark page; "no login page" when the agent check page never moves on (the caller restarts the agent, then Edge).
-// onSend runs right before the login button is clicked: from there on the portal has the account.
-export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: () => void = () => {}): Promise<string> {
+// onSend(true) runs right before the login button is clicked: from there on the portal has the account. Only a
+// login.jsp that surely has no button (onSend(false)) takes it back; any other error there still counts as sent.
+export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: (sent: boolean) => void = () => {}): Promise<string> {
   const frames = async (): Promise<Frame[]> => {
     const all: Frame[] = [];
     const walk = (f: any) => { all.push(f.frame); (f.childFrames || []).forEach(walk); };
@@ -283,8 +288,11 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
   if (left < 15) await clock.sleep(left * 1000 + 500); // the code must not expire before it is sent
   // a choice set back to PUSH would send the account for a push to the owner's phone, not to the MOTP page
   if ((await evalIn(V.send, ctx, `(()=>{const e=document.querySelector("input[name=vxs][value='2']");return !!e&&e.checked})()`)) !== true) throw new Error("OTP login choice was set back before the login");
-  onSend();
-  await clickIn(V.send, ctx, "login button", `document.querySelector('a[href*="go("]')`);
+  onSend(true);
+  await clickIn(V.send, ctx, "login button", `document.querySelector('a[href*="go("]')`).catch((e: unknown) => {
+    if (e instanceof Error && e.message === "login button not found") onSend(false);
+    throw e;
+  });
   const cf = await waitFrame(/flag3_cert/, 40, 500);
   if (!cf) return `no cert ${V.dialogs.join("|")}`;
   let c2 = 0;
@@ -372,7 +380,7 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     sent = false;
     const V = await cdp();
     try {
-      return await loginFlow(V, o.vpnUrl, creds, motp, clock, () => { sent = true; });
+      return await loginFlow(V, o.vpnUrl, creds, motp, clock, (v) => { sent = v; });
     } finally {
       V.close();
     }

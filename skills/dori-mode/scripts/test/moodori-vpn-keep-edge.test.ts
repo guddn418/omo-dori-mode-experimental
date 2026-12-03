@@ -20,8 +20,9 @@ const EDGES = [
 // (vpn-keep.log 2026-11-11T08:43:36Z RELOGIN FAIL with sslvpn.log Completed at 17:43:05 KST).
 // page: the tab is on login.jsp from the start, not on the agent check page (ready); login.jsp reads not complete for
 // that many checks (loading); the MOTP choice reads PUSH again right before the login button (reset); the portal
-// answers the account on login.jsp, as for a wrong password (noCert); the tunnel never comes up (noTunnel).
-type PcPage = { ready?: boolean; loading?: number; reset?: boolean; noCert?: boolean; noTunnel?: boolean };
+// answers the account on login.jsp, as for a wrong password (noCert); the tunnel never comes up (noTunnel); login.jsp
+// has no login button (noButton).
+type PcPage = { ready?: boolean; loading?: number; reset?: boolean; noCert?: boolean; noTunnel?: boolean; noButton?: boolean };
 const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage = {}) => {
   const pc = { stuck: !page.ready, stage: "login", focused: "", value: {} as Record<string, number>, agentRestarts: 0, edgeRestarts: [] as string[], loading: page.loading ?? 0, steps: [] as string[], links: 0 };
   const up = () => pc.stage === "done" && !page.noTunnel; // sslvpn.log has a Completed start
@@ -41,7 +42,7 @@ const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage =
     if (x.startsWith("!!")) return val(true);
     if (x.includes("e.focus()")) { pc.focused = name; return val(true); }
     if (x.includes("e.value.length")) return val(pc.value[name] ?? 0);
-    if (x.includes("go(")) { pc.steps.push("login"); if (!page.noCert) pc.stage = "cert"; return val(true); }
+    if (x.includes("go(")) { if (page.noButton) return val(false); pc.steps.push("login"); if (!page.noCert) pc.stage = "cert"; return val(true); }
     if (x.includes("전송")) { pc.steps.push("OTP"); pc.stage = "done"; return val(true); }
     return val(undefined);
   };
@@ -189,4 +190,9 @@ test("an account the portal answers on login.jsp (no MOTP page, as for a wrong p
 test("a bookmark page whose tunnel does not come up is a failed round, not a stop: the portal took the account and the code", async () => {
   const r = await tick(true, true, { ready: true, noTunnel: true });
   expect({ logs: r.logs, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)"], pause: null });
+});
+
+test("a login.jsp without a login button sends no account: the round is tried again and is no stop", async () => {
+  const r = await tick(true, true, { ready: true, noButton: true });
+  expect({ logs: r.logs, creds: r.steps.filter((x) => x === "creds").length, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN ERR login button not found"], creds: 2, pause: null });
 });

@@ -85,3 +85,16 @@ test("a round that failed before the login button stays failed, and the next che
   expect(await keepTick(o, s, up.d, MON_10_KST)).toBe(60000);
   expect({ calls: up.calls, fails: s.fails }).toEqual({ calls: ["state", "log:UP after 2 failed rounds"], fails: 0 });
 });
+
+test("a stop whose pause file cannot be written still logs in no more while this keep runs", async () => {
+  const o = options();
+  const { d, calls } = deps("DOWN", ["FAIL ", "FAIL "], async () => DOWN, true);
+  const unsaved: KeepDeps = { ...d, paused: async () => false, stop: async () => { throw new Error("EACCES: permission denied"); } };
+  const s = { fails: 0 };
+  await keepTick(o, s, unsaved, MON_10_KST);
+  await keepTick(o, s, unsaved, MON_10_KST);
+  expect({ logins: calls.filter((c) => c.startsWith("login:")).length, unsaved: calls.filter((c) => c.startsWith("log:STOP")) }).toEqual({
+    logins: 1,
+    unsaved: [`log:STOP_NOT_SAVED ${o.pauseFile} (EACCES: permission denied): the account was sent and the VPN did not come up; no login until this keep is restarted`],
+  });
+});

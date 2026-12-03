@@ -31,7 +31,8 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    its windows and other profiles stay) and
    starts `edgeTask` again. That is at most one agent restart and one Edge restart a round, so `maxFails` still bounds
    them. Any other failure is tried once more if it came before the login button; a login whose button was clicked
-   is never sent again in that round.
+   is never sent again in that round; a login.jsp that surely has no login button (`login button not found`) sent
+   nothing and is tried again like any failure before it.
 4. A round is judged by the connection, not by the portal page: it is a recovery when `sslvpn.log`'s last tunnel
    start or stop line is an `Initialization Sequence Completed` written at or after the round began (the log's times
    are the PC's local time, read with the PC's UTC offset) and the portal's port 443 (`vpnUrl`'s host) opens from the
@@ -46,6 +47,8 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    MOTP code, which the portal counts toward locking the account), is a stop: it writes `pauseFile` (the UTC time and
    the round's `RELOGIN` line) and logs `STOP ...`, and no check logs in again until someone has checked the account
    and removed the file. A bookmark page without the connection is no stop: the portal took the account and the code.
+   When `pauseFile` cannot be written, the stop still holds in this keep's memory: it logs `STOP_NOT_SAVED <pauseFile>
+   (<why>) ...` and logs in no more until the keep is restarted (fix the folder first, or it starts trying again).
 6. Three failed rounds in a row (`maxFails`; a login that errors counts too) rest 15 minutes (`restMs`), so the
    account is not tried every minute.
 
@@ -53,7 +56,7 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
 `/tmp` is emptied at a reboot, so set `pauseFile` outside it for a stop that outlasts one.
 
 Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `AGENT_RESTART`, `VPN_EDGE_RESTART`,
-`RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL ...|no cert ...|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`. `VPN_KEEP_OFF` (exit 0)
+`RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL ...|no cert ...|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`. `VPN_KEEP_OFF` (exit 0)
 when off, `VPN_KEEP_CONFIG_BAD` (exit 2) for an enabled config with a missing or wrong value. Neither the account nor
 the MOTP key or code is ever printed.
 
