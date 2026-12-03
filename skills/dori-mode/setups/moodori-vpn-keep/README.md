@@ -45,15 +45,22 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
 5. A round that clicked the login button and still did not connect, while its portal flow did not reach the
    bookmark page (`FAIL`, `no cert`, `no otp field` or an error after the click: maybe a wrong or stale password or
    MOTP code, which the portal counts toward locking the account), is a stop: it writes `pauseFile` (the UTC time and
-   the round's `RELOGIN` line) and logs `STOP ...`, and no check logs in again until someone has checked the account
-   and removed the file. A bookmark page without the connection is no stop: the portal took the account and the code.
+   the round's `RELOGIN` line), appends one row of kind `vpn-keep-stop` to the Dori's inbox (`inbox`: `ts`, `id`,
+   `reason` = the `RELOGIN` line, `pauseFile`, `content`; never the account or a code) and logs `STOP ...`, and no
+   check logs in again until someone has checked the account and removed the file. A bookmark page without the
+   connection is no stop: the portal took the account and the code.
+   The lead's inbox monitor sees that row: the lead tells the owner in one line (the reason and that the VPN stays
+   down until he checks the account), and once the owner says the account is fine, removes `pauseFile`; the next check
+   logs in again. The lead does not remove it before that.
    When `pauseFile` cannot be written, the stop still holds in this keep's memory: it logs `STOP_NOT_SAVED <pauseFile>
-   (<why>) ...` and logs in no more until the keep is restarted (fix the folder first, or it starts trying again).
+   (<why>) ...` and logs in no more until the keep is restarted (fix the folder first, or it starts trying again); its
+   inbox row says so (`pauseNotSaved`). An inbox that cannot be written logs `STOP_NOTICE_FAILED <inbox> (<why>)`.
 6. Three failed rounds in a row (`maxFails`; a login that errors counts too) rest 15 minutes (`restMs`), so the
    account is not tried every minute.
 
-`touch /tmp/moodori-vpn-keep.pause` (`pauseFile`) pauses it; remove the file to resume. A stop writes the same file;
-`/tmp` is emptied at a reboot, so set `pauseFile` outside it for a stop that outlasts one.
+`touch <pauseFile>` pauses it; remove the file to resume. A stop writes the same file; the default
+`/tmp/moodori-vpn-keep.pause` is emptied at a reboot, so set `pauseFile` outside `/tmp` (MooDori:
+`~/.dori/vpn-keep.pause`) for a stop that outlasts one.
 
 Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `AGENT_RESTART`, `VPN_EDGE_RESTART`,
 `RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL ...|no cert ...|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`. `VPN_KEEP_OFF` (exit 0)
@@ -79,7 +86,8 @@ VPN address, the PC's address and the account's source live only here, never in 
 | `edgePort`, `cdpPort` | Edge's debugging port on the PC, local tunnel port | `9222`, `9224` |
 | `days`, `hours`, `timeZone` | window: weekdays (0 = Sunday), `[from, to)` hours | `[1..5]`, `[8, 20]`, `Asia/Seoul` |
 | `intervalMs`, `maxFails`, `restMs` | check interval, failed rounds before resting, rest | `60000`, `3`, `900000` |
-| `pauseFile` | pause while this file exists | `/tmp/moodori-vpn-keep.pause` |
+| `pauseFile` | pause while this file exists (`~/` allowed) | `/tmp/moodori-vpn-keep.pause` |
+| `inbox` | the Dori's inbox a stop appends its `vpn-keep-stop` row to (`~/` allowed) | `DORI_DISCORD_INBOX`, else `<DORI_STATE_DIR or ~/.dori/state>/discord/inbox.jsonl` |
 
 Secrets stay in their files: `motpFile` (mode 0600) and wherever `credsCommand` reads the account. Neither is copied
 into the config, the log or the repository.

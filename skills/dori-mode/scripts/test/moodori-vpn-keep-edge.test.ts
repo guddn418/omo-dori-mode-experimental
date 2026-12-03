@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { edgePids, keepConfig, keepTick, psQuote, realDeps, type KeepDeps, type KeepOptions } from "../../setups/moodori-vpn-keep/keep.ts";
@@ -83,13 +83,16 @@ const MON_0841_KST = new Date("2026-11-08T23:41:00Z");
 // every wait of the flow is instant and the 10 s CDP timeouts never fire; at 15 s into a TOTP period the flow
 // itself never waits 10 s or more for a fresh code
 const clock = { now: () => 15_000, sleep: (ms: number) => (ms >= 10_000 ? new Promise<void>(() => {}) : Promise.resolve()) };
-const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage = {}, ticks = 1) => {
+// pauseIsDir: the pause file path is a folder, so writing it fails (EISDIR)
+const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage = {}, ticks = 1, pauseIsDir = false) => {
   const { pc, edge, runner } = fakePc(edgeRestartHelps, endsAtBookmark, page);
   const dir = mkdtempSync(join(tmpdir(), "vpn-keep-edge-"));
   const motp = join(dir, "motp.json");
   writeFileSync(motp, JSON.stringify({ secret: "00112233" }));
   const pauseFile = join(dir, "pause"); // never the host's own /tmp/moodori-vpn-keep.pause
-  const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: motp, cdpPort: edge.port, pauseFile });
+  if (pauseIsDir) mkdirSync(pauseFile);
+  const inbox = join(dir, "state", "discord", "inbox.jsonl"); // never the host's own inbox
+  const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: motp, cdpPort: edge.port, pauseFile, inbox });
   if (!c.on) throw new Error("expected on");
   const o: KeepOptions = c.options;
   const logs: string[] = [];
@@ -101,8 +104,9 @@ const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPa
   } finally {
     edge.stop(true);
   }
-  const pause = existsSync(pauseFile) ? readFileSync(pauseFile, "utf8") : null;
-  return { logs, agentRestarts: pc.agentRestarts, edgeRestarts: pc.edgeRestarts, steps: pc.steps, links: pc.links, pauseFile, pause };
+  const pause = existsSync(pauseFile) && !pauseIsDir ? readFileSync(pauseFile, "utf8") : null;
+  const notices = existsSync(inbox) ? readFileSync(inbox, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  return { logs, agentRestarts: pc.agentRestarts, edgeRestarts: pc.edgeRestarts, steps: pc.steps, links: pc.links, pauseFile, pause, notices };
 };
 
 test("a portal tab left on the agent check page after the agent restart gets MooDori's Edge started again, then the login goes on", async () => {
@@ -168,13 +172,17 @@ test("a MOTP choice read as PUSH again right before the login button stops the l
   });
 });
 
-test("a round that sent the account and did not connect is a stop: no second login, the pause file says why, no check logs in while it is there", async () => {
+test("a round that sent the account and did not connect is a stop: no second login, the pause file says why, one inbox row tells the lead, no check logs in while it is there", async () => {
   const r = await tick(true, false, { ready: true, noTunnel: true }, 2);
-  expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, links: r.links, pause: r.pause }).toEqual({
+  expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, links: r.links, pause: r.pause, notices: r.notices }).toEqual({
     logs: ["DOWN", "RELOGIN FAIL ", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
     logins: 1,
     links: 6,
     pause: "1970-01-01T00:00:15.000Z RELOGIN FAIL \n",
+    notices: [{
+      ts: "1970-01-01T00:00:15.000Z", id: "vpn-keep-stop-1970-01-01T00:00:15.000Z", kind: "vpn-keep-stop", reason: "RELOGIN FAIL", pauseFile: r.pauseFile,
+      content: `VPN keep stopped (RELOGIN FAIL): the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`,
+    }],
   });
 });
 
@@ -189,10 +197,19 @@ test("an account the portal answers on login.jsp (no MOTP page, as for a wrong p
 
 test("a bookmark page whose tunnel does not come up is a failed round, not a stop: the portal took the account and the code", async () => {
   const r = await tick(true, true, { ready: true, noTunnel: true });
-  expect({ logs: r.logs, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)"], pause: null });
+  expect({ logs: r.logs, pause: r.pause, notices: r.notices }).toEqual({ logs: ["DOWN", "RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)"], pause: null, notices: [] });
 });
 
 test("a login.jsp without a login button sends no account: the round is tried again and is no stop", async () => {
   const r = await tick(true, true, { ready: true, noButton: true });
   expect({ logs: r.logs, creds: r.steps.filter((x) => x === "creds").length, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN ERR login button not found"], creds: 2, pause: null });
+});
+
+test("a stop whose pause file cannot be written still tells the lead, says the stop holds only until the keep restarts, and logs in no more", async () => {
+  const r = await tick(true, false, { ready: true, noTunnel: true }, 2, true);
+  const why = r.logs.find((l) => l.startsWith("STOP_NOT_SAVED"))?.match(/\((.*)\): the account/)?.[1] ?? "";
+  expect({ logins: r.steps.filter((x) => x === "login").length, notices: r.notices.map((n) => ({ kind: n.kind, pauseNotSaved: n.pauseNotSaved === why && why !== "", content: n.content })) }).toEqual({
+    logins: 1,
+    notices: [{ kind: "vpn-keep-stop", pauseNotSaved: true, content: `VPN keep stopped (RELOGIN FAIL): the account was sent and the VPN did not come up; ${r.pauseFile} could not be written, so no login until the keep is restarted` }],
+  });
 });

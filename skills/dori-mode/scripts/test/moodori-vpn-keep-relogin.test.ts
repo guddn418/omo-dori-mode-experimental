@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { keepConfig, keepTick, linkFrom, type KeepDeps, type KeepOptions, type Link } from "../../setups/moodori-vpn-keep/keep.ts";
+import { keepConfig, keepTick, linkFrom, typeInto, type KeepDeps, type KeepOptions, type Link } from "../../setups/moodori-vpn-keep/keep.ts";
 
 const options = (): KeepOptions => {
   const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: "/x/motp.json" });
@@ -97,4 +97,26 @@ test("a stop whose pause file cannot be written still logs in no more while this
     logins: 1,
     unsaved: [`log:STOP_NOT_SAVED ${o.pauseFile} (EACCES: permission denied): the account was sent and the VPN did not come up; no login until this keep is restarted`],
   });
+});
+
+test("the stop's inbox is the config's inbox, else DORI_DISCORD_INBOX, else <DORI_STATE_DIR or ~/.dori/state>/discord/inbox.jsonl", () => {
+  const BASE = { enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: "/x/motp.json" };
+  const inbox = (doc: Record<string, unknown>, env: Record<string, string | undefined>) => { const c = keepConfig({ ...BASE, ...doc }, "/home/m", env); return c.on ? c.options.inbox : c.reason; };
+  expect([
+    inbox({ inbox: "~/.moodori/state/discord/inbox.jsonl" }, { DORI_DISCORD_INBOX: "/elsewhere.jsonl" }),
+    inbox({}, { DORI_DISCORD_INBOX: "/d/inbox.jsonl", DORI_STATE_DIR: "/s" }),
+    inbox({}, { DORI_STATE_DIR: "/s" }),
+    inbox({}, {}),
+  ]).toEqual(["/home/m/.moodori/state/discord/inbox.jsonl", "/d/inbox.jsonl", "/s/discord/inbox.jsonl", "/home/m/.dori/state/discord/inbox.jsonl"]);
+});
+
+test("a field that does not hold the typed secret fails without naming its length or the field's", async () => {
+  const typeAnswering = async (afterType: number) => {
+    const send = async (method: string, params?: Record<string, unknown>) => {
+      if (method !== "Runtime.evaluate") return {};
+      return { result: { result: { value: String(params?.["expression"]).includes("e.focus()") ? true : afterType } } };
+    };
+    return typeInto(send, 1, "userpw", "secret123").then(() => "typed", (e: Error) => e.message);
+  };
+  expect([await typeAnswering(8), await typeAnswering(-1)]).toEqual(["userpw field holds other text than was typed", "userpw field lost focus while typing"]);
 });
