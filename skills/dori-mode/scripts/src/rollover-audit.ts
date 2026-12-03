@@ -21,7 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { closeFrozen, readFrozen } from "./frozen.ts";
 import { basename, dirname, join } from "node:path";
 
-import { ChallengeError, checkReviewers, reviewerOrder, reviewers } from "./challenge.ts";
+import { ChallengeError, checkReviewers, orderedReviewers } from "./challenge.ts";
 import { fill } from "./config.ts";
 import { laneDirectiveWords } from "./directive-audit.ts";
 import { ackFile, launchOf, LEAD_UNDERSTOOD_HEADINGS, manifestPath, type MonitorSpec, openGoal, readManifest, sameCommand } from "./handover.ts";
@@ -319,7 +319,7 @@ export const reviewerClassify = (deps: LaneHandoverDeps): Classify => async (ite
   const failures: string[] = [];
   let checks: Awaited<ReturnType<typeof checkReviewers>> = [];
   try {
-    checks = await checkReviewers(deps, reviewers(ctx.model, reviewerOrder(cfg.models, cfg.first)));
+    checks = await checkReviewers(deps, orderedReviewers(ctx.model, cfg));
   } catch (e) {
     if (!(e instanceof ChallengeError)) throw e;
     failures.push(e.message);
@@ -338,7 +338,7 @@ export const reviewerClassify = (deps: LaneHandoverDeps): Classify => async (ite
     if (got.filter(Boolean).length * 2 >= items.length && got.some(Boolean)) return { verdicts: got.map((v) => v ?? { verdict: "STANDING", risk: "MEDIUM", why: "not sorted by the reviewer" }), model: c.call, cost };
     failures.push(`${c.call}: ${r.code !== 0 ? `exit ${r.code} ${r.err.split("\n").find((l) => l.trim())?.slice(0, 120) ?? ""}` : `${got.filter(Boolean).length}/${items.length} items sorted`}`);
   }
-  return { error: failures.join(" | ") || "no reviewer of another family in reviewers.models", cost };
+  return { error: failures.join(" | ") || (cfg.allowSameFamily ? "no reviewer in reviewers.models other than the session's model" : "no reviewer of another family in reviewers.models"), cost };
 };
 
 // --- one handover's audit ---

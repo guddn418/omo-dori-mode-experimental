@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 import { readLeadRelays, readReports, laneSessionFiles, type ReportLine } from "./auto-signals.ts";
-import { ChallengeError, checkReviewers, familyOf, reviewerOrder, reviewers } from "./challenge.ts";
+import { ChallengeError, checkReviewers, familyOf, orderedReviewers } from "./challenge.ts";
 import { fill } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { stuckContext } from "./explore.ts";
@@ -343,7 +343,7 @@ export const runIntentCheck = async (deps: FlowDeps, lane: Lane, opts: { readonl
   const failures: string[] = [];
   let checks: Awaited<ReturnType<typeof checkReviewers>> = [];
   try {
-    checks = await checkReviewers(deps, reviewers(family, reviewerOrder(rev.models, rev.first)));
+    checks = await checkReviewers(deps, orderedReviewers(family, rev));
   } catch (e) {
     if (!(e instanceof ChallengeError)) throw e;
     failures.push(e.message);
@@ -381,7 +381,7 @@ export const runIntentCheck = async (deps: FlowDeps, lane: Lane, opts: { readonl
     const stuck = verified.length || (!findings.length && !dropped.length) ? await stuckContext(deps, lane.key, verified, c.call, verified[0]?.reportAt) : [];
     return { findings, dropped, lines: [...drops, ...lines, ...stuck], model: c.call };
   }
-  const line = `INTENT_CHECK_FAILED ${lane.key} no reviewer answered in the format: ${failures.join(" | ") || "no reviewer of another family in reviewers.models"}`;
+  const line = `INTENT_CHECK_FAILED ${lane.key} no reviewer answered in the format: ${failures.join(" | ") || (rev.allowSameFamily ? "no reviewer in reviewers.models other than the lane's own model" : "no reviewer of another family in reviewers.models")}`;
   watchLog(deps.config.watchLog, deps.clock, { source: "intent-check", line });
   return { skipped: line, findings: [], lines: [] };
 };

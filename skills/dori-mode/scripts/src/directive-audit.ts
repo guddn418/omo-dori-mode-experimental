@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { laneSessionFiles, readLeadRelays, type ReportLine } from "./auto-signals.ts";
-import { checkReviewers, ChallengeError, reviewers } from "./challenge.ts";
+import { checkReviewers, ChallengeError, orderedReviewers } from "./challenge.ts";
 import { fill } from "./config.ts";
 import { APPLIED_HEADING, appliesUnder, appliesWhy, briefGaps, checkedLedger, coveredBy, type Directive, type DirectiveBlock, DirectiveError, directiveText, duplicated, type Gap, GENERATED_SECTION, headingAt, type Ledger, leadGaps, LINK_SOURCE, loadLedger, pickCandidates, scopeContext, unledgered } from "./directives.ts";
 import type { DoriConfig } from "./config.ts";
@@ -246,14 +246,14 @@ export const checkMeaning = async (deps: Pick<FlowDeps, "run" | "config" | "cloc
   const lines: string[] = todo.filter((e) => cache[meaningKey(e)]).map((e) => `DIRECTIVES_MEANING_OK ${e.id} (read before by ${cache[meaningKey(e)]?.model})`);
   if (!fresh.length) return { lines, ok: true };
   const oc = deps.config.reviewers;
-  const listed = reviewers(deps.config.defaultModel, oc.first ? [oc.first, ...deps.config.reviewers.models.filter((m) => m !== oc.first)] : deps.config.reviewers.models);
+  const listed = orderedReviewers(deps.config.defaultModel, oc);
   let calls: string[] = [];
   try {
     calls = (await checkReviewers(deps as FlowDeps, listed)).flatMap((c) => (c.call ? [c.call] : []));
   } catch (e) {
     if (!(e instanceof ChallengeError)) throw e;
   }
-  if (!calls.length) return { ok: false, lines: [...lines, ...fresh.map((e) => `DIRECTIVES_MEANING_FAILED ${e.id}: no callable reviewer of another family than ${deps.config.defaultModel} in reviewers.models`)] };
+  if (!calls.length) return { ok: false, lines: [...lines, ...fresh.map((e) => `DIRECTIVES_MEANING_FAILED ${e.id}: no callable reviewer ${oc.allowSameFamily ? "other than" : "of another family than"} ${deps.config.defaultModel} in reviewers.models`)] };
   let ok = true;
   // four at a time: a reviewer call takes minutes, and thirty at once trips provider rate limits
   const results: string[] = new Array(fresh.length);
