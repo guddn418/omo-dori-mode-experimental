@@ -1,8 +1,12 @@
+import { statSync } from "node:fs";
+import { isAbsolute } from "node:path";
+
 import { currentTmuxSession } from "./aoe.ts";
+import { pasteQuote } from "./powershell.ts";
 import type { BudgetLimits } from "./supervision.ts";
 import { literalNewlineProblem } from "./messenger/literal-newline.ts";
 import { areaSignals, hasSignals, oneLine, tagsOf } from "./lane-signals.ts";
-import { statusOf } from "./registry.ts";
+import { statusOf, type Lane } from "./registry.ts";
 import { run } from "./run.ts";
 import type { DoriConfig } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
@@ -13,6 +17,34 @@ import { slackToken } from "./slack-token.ts";
 export const die = (message: string, code = 1): never => {
   console.error(message);
   process.exit(code);
+};
+
+// What dori launch and backlog add without --cwd print after their token: the lead says where the change lives (upstream
+// sisyphuslabs/dori-superagent#303, https://github.com/sisyphuslabs/dori-superagent/pull/303) and can run it again with
+// one of these as written, quoted for a shell: the places of the newest lanes that still exist, then defaultCwd. The
+// lanes are scanned, which makes no folder, so the refusal stays write-free
+type Scan = { readonly scan: () => Promise<{ readonly lanes: readonly Lane[] }> };
+export const cwdChoices = async (registry: Scan, defaultCwd: string): Promise<string> => {
+  const choices = [...(await recentPlaces(registry, defaultCwd)).map((c) => `--cwd ${pasteQuote(c)} (a recent lane's place)`), `--cwd ${pasteQuote(defaultCwd)} (defaultCwd: work outside any repo, e.g. QA, research, operations)`];
+  return `no --cwd; say where the change lives and run it again with ${choices.join(", or ")}`;
+};
+
+// One folder wherever dori runs: on Windows only C:\\repo or UNC \\\\host\\share (\\repo and C:repo hang on the current drive or folder)
+export const qualifiedPlace = (c: string, platform: NodeJS.Platform = process.platform): boolean => (platform === "win32" ? /^([A-Za-z]:[\\/]|[\\/]{2})/.test(c) : isAbsolute(c));
+
+// A hint, never a reason to lose the refusal: a scan that fails offers defaultCwd alone, and a place counts only from a
+// record with a string timestamp, only when absolute (a relative one's base is unknown) and only as a folder stat reads
+const recentPlaces = async (registry: Scan, defaultCwd: string): Promise<string[]> => {
+  const lanes = await registry.scan().then((s) => s.lanes, () => []);
+  const placed = lanes.filter((l) => typeof l.openedAt === "string" && typeof l.cwd === "string" && qualifiedPlace(l.cwd) && l.cwd !== defaultCwd);
+  const isDir = (c: string): boolean => {
+    try {
+      return statSync(c).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  return [...new Set([...placed].sort((a, b) => b.openedAt.localeCompare(a.openedAt)).map((l) => l.cwd ?? ""))].filter(isDir).slice(0, 2);
 };
 
 // The Slack token from DORI_SLACK_TOKEN, else the file DORI_SLACK_TOKEN_FILE names (#201); a bad token file is a clear

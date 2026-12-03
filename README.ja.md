@@ -91,7 +91,7 @@ Dori はあなたの話し方に合わせます。短く、くだけた調子で
 brief を用意し、どちらのバックエンドでも同じコマンドでレーンを開きます。
 
 ```sh
-dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md \
+dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md --cwd ~/code/app \
   --done "merged acme/app#412" --thread discord:100000000000000001
 ```
 

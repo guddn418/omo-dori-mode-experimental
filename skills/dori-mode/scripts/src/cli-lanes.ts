@@ -7,7 +7,7 @@ import { watchLog } from "./watch-log.ts";
 import { syncRegistry } from "./sync.ts";
 import { postInThread, postLaneStart } from "./messenger/discord-thread.ts";
 import type { Command } from "./cli-context.ts";
-import { die } from "./cli-context.ts";
+import { cwdChoices, die } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 
 const launchCommand: Command = async (context) => {
@@ -17,7 +17,10 @@ const launchCommand: Command = async (context) => {
   // checked first, before any warning, ledger read, model call or write (upstream sisyphuslabs/dori-superagent#243): a
   // missing --cwd went on through every gate to the runtime
   if (!statSync(input.brief, { throwIfNoEntry: false })?.isFile()) die(`brief not found: ${input.brief}`);
-  if (input.cwd !== undefined && !statSync(input.cwd, { throwIfNoEntry: false })?.isDirectory()) die(`LAUNCH_NO_CWD ${input.key}: no directory ${input.cwd}; nothing was written or opened`);
+  // a brief that does not say where the change lives opened silently in defaultCwd; --cwd is where our launch names the
+  // place (upstream sisyphuslabs/dori-superagent#303, https://github.com/sisyphuslabs/dori-superagent/pull/303)
+  const cwd = input.cwd || die(`LAUNCH_NO_CWD ${input.key}: ${await cwdChoices(deps.registry, config.defaultCwd)}; nothing was written or opened`);
+  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) die(`LAUNCH_NO_CWD ${input.key}: no directory ${cwd}; nothing was written or opened`);
   const noGoal = goalWarning(input);
   if (noGoal) console.log(noGoal);
   // LAUNCH_NO_THREAD / LAUNCH_THREAD_IS_CHANNEL / LAUNCH_RELATED_THREAD: nothing opened, exit 4 like a missing directive
@@ -33,7 +36,7 @@ const launchCommand: Command = async (context) => {
     } catch (e) {
       threadMissing(e);
     }
-    const weak = await doneWeakWarning(input, input.cwd ?? config.defaultCwd);
+    const weak = await doneWeakWarning(input, cwd);
     if (weak) console.log(weak);
     const rendered = await renderBrief(deps, input);
     for (const line of [...rendered.lines, ...(rendered.steps ? [rendered.steps] : []), ...rendered.missing]) console.log(line);

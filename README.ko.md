@@ -91,7 +91,7 @@ Dori는 사용자의 말투를 따라갑니다. 짧고 편하게, 소문자로 �
 brief를 준비한 뒤 어느 백엔드에서든 같은 명령으로 레인을 엽니다.
 
 ```sh
-dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md \
+dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md --cwd ~/code/app \
   --done "merged acme/app#412" --thread discord:100000000000000001
 ```
 

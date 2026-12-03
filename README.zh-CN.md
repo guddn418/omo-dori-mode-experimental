@@ -91,7 +91,7 @@ lead 也在 aoe 中运行，例如这样配置:
 准备好 brief 后，两种后端都用同一条命令打开 lane:
 
 ```sh
-dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md \
+dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md --cwd ~/code/app \
   --done "merged acme/app#412" --thread discord:100000000000000001
 ```
 

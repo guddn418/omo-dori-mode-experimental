@@ -14,7 +14,7 @@ const USAGE_START = `dori <command> [options]
   revive <lane key | pane> [--text T]  start the recorded omo session again (omo --session-id): in the pane whose agent is
                                        gone, or for an open lane whose pane is gone in a new pane that the record then names;
                                        wait for its prompt, type T; REVIVE_OK|REVIVE_FAIL; a live agent: REVIVE_ALREADY_RUNNING
-  launch <key> --title T --brief FILE --done "merged o/r#N; closed o/r#M" --thread REF|new [--why-new "<reason>"] | --no-thread "<reason>" [--model M] [--cwd DIR] [--tag T ...] [--done-weak-ok]
+  launch <key> --title T --brief FILE --done "merged o/r#N; closed o/r#M" --thread REF|new [--why-new "<reason>"] | --no-thread "<reason>" --cwd DIR [--model M] [--tag T ...] [--done-weak-ok]
          [--goal "owner words"] [--challenge-before STEP ...] [--use-gpu] [--ui] [--dry-run]
          [--wall-minutes N|none] [--token-limit N|none] [--cost-limit N|none] [--activity-path FILE ...]
                                        every lane opens with a work thread (the owner's long work gets one): --thread REF
@@ -49,7 +49,7 @@ const USAGE_START = `dori <command> [options]
                                        stops the launch (LAUNCH_DIRECTIVE_MISSING, exit 4, nothing opened) unless
                                        --waive <id> "<reason>" (repeatable) leaves it out: LAUNCH_DIRECTIVE_WAIVED in the
                                        watch log and the registry, and discord.waiveText to the owner
-  backlog [list [--all]|add <id> --title T --brief FILE --done "..." [--priority 1-9] [--cwd DIR] [--thread REF|new | --no-thread "<reason>"] [--why-new R] [--goal "owner words"] [--tag T ...] [--ask "<question for the owner>"] [--read-only] [--owner-link URL] [--by owner|lead]|drop <id> [--reason R]|decide <id> [--question Q --hash H] --text "<the owner's answer>"|tick [--force]]
+  backlog [list [--all]|add <id> --title T --brief FILE --done "..." --cwd DIR [--priority 1-9] [--thread REF|new | --no-thread "<reason>"] [--why-new R] [--goal "owner words"] [--tag T ...] [--ask "<question for the owner>"] [--read-only] [--owner-link URL] [--by owner|lead]|drop <id> [--reason R]|decide <id> [--question Q --hash H] --text "<the owner's answer>"|tick [--force]]
                                        the list of work the owner or the lead put by hand (no GitHub import): with
                                        config backlog.enabled, the freshness loop of dori-lanes runs a pass every tick: a
                                        running item whose lane closed is done (BACKLOG_DONE), an item with --ask puts one
