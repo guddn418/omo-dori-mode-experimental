@@ -7,7 +7,7 @@ import { watchLog } from "./watch-log.ts";
 import { syncRegistry } from "./sync.ts";
 import { postInThread, postLaneStart } from "./messenger/discord-thread.ts";
 import type { Command } from "./cli-context.ts";
-import { die } from "./cli-context.ts";
+import { cwdChoices, die } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 
 const launchCommand: Command = async (context) => {
@@ -19,7 +19,7 @@ const launchCommand: Command = async (context) => {
   if (!statSync(input.brief, { throwIfNoEntry: false })?.isFile()) die(`brief not found: ${input.brief}`);
   // a brief that does not say where the change lives opened silently in defaultCwd; --cwd is where our launch names the
   // place (upstream sisyphuslabs/dori-superagent#303, https://github.com/sisyphuslabs/dori-superagent/pull/303)
-  const cwd = input.cwd ?? die(`LAUNCH_NO_CWD ${input.key}: no --cwd; name where the change lives: the repo, or ${config.defaultCwd} for work outside any repo (QA, research, operations); nothing was written or opened`);
+  const cwd = input.cwd ?? die(`LAUNCH_NO_CWD ${input.key}: ${await cwdChoices(deps.registry, config.defaultCwd)}; nothing was written or opened`);
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) die(`LAUNCH_NO_CWD ${input.key}: no directory ${cwd}; nothing was written or opened`);
   const noGoal = goalWarning(input);
   if (noGoal) console.log(noGoal);

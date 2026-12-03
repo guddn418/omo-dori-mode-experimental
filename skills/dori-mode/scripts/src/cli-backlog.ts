@@ -3,7 +3,7 @@ import { configPath } from "./config.ts";
 import { realClock } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 import type { Command } from "./cli-context.ts";
-import { die } from "./cli-context.ts";
+import { cwdChoices, die } from "./cli-context.ts";
 import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 import { makeBacklogDeps } from "./cli-deps-backlog.ts";
 
@@ -25,7 +25,7 @@ const backlogCommand: Command = async (context) => {
       const itemId = id ?? die("usage: dori backlog add <id> --title T --brief FILE --done \"...\" --cwd DIR");
       // as dori launch: the lead says where the change lives (upstream sisyphuslabs/dori-superagent#303,
       // https://github.com/sisyphuslabs/dori-superagent/pull/303); the intake's own items keep defaultCwd
-      if (opt("cwd") === undefined) die(`BACKLOG_REFUSED no --cwd; name where the change lives: the repo, or ${config.defaultCwd} for work outside any repo (QA, research, operations); nothing was added`, 2);
+      if (opt("cwd") === undefined) die(`BACKLOG_REFUSED ${await cwdChoices(deps.registry, config.defaultCwd)}; nothing was added`, 2);
       const ownerLink = opt("owner-link");
       const ownerProblem = ownerLink ? await ownerLinkProblem(ownerLink) : undefined;
       if (ownerLink && ownerProblem && !config.backlog.writeNeedsOwnerLink) die(`BACKLOG_REFUSED --owner-link ${ownerLink}: ${ownerProblem}`, 2);
