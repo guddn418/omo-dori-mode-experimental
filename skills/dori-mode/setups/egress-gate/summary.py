@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""Print a Korean daily change summary, or nothing when there are no changes."""
+"""Print a Korean daily change summary, or nothing when there are no changes.
+
+Masking, and what it does not promise. Titles come from the Dori's own requests, so a tool can echo a secret it saw
+by mistake. Every record is masked before any title is shortened, in the post and the attachment alike:
+- every secret the gate holds now (each file a `*_file` config key names, the vault `ssh_key`, the Google client
+  secret, every `*-token.json` refresh token), as written or with any whitespace between its parts, and each line of a
+  many-line secret that is at least 16 characters on its own;
+- token-shaped strings (SECRET below), whoever they belong to.
+Not masked, on purpose: a secret's old value after the file was replaced (the masker reads the files at posting time;
+keeping retired values to match them would hold secrets longer), an encoded form (base64, URL or JSON escapes,
+characters split by spaces, reversed text), and a key line under 16 characters seen apart from the rest of its key
+(masking it would mask unrelated text). The post goes only to the owner's approval channel; a secret seen there is
+rotated, which is the remedy for a leaked one anyway.
+"""
 import argparse
 import collections
 import datetime as dt
@@ -23,11 +36,56 @@ SECRET = re.compile(r"[\w-]{23,28}\.[\w-]{6}\.[\w-]{27,}|ya29\.[\w.-]+|1//[\w-]{
 
 
 def redact(text: str, *known: str) -> str:
-    """The post and its attachment are read by people: never a credential, the gate's own bot token first."""
-    for secret in known:
-        if secret:
-            text = text.replace(secret, "[가림]")
+    """The post and its attachment are read by people: never a credential, the gate's own secrets first (the
+    longest first, so one that holds another goes whole). A secret matches with any whitespace between its parts: a
+    title holds a many-line key as written or with its lines joined by spaces, tabs or CRLF."""
+    for secret in sorted(known, key=len, reverse=True):
+        if parts := secret.split():
+            text = re.sub(r"\s+".join(map(re.escape, parts)), "[가림]", text)
     return SECRET.sub("[가림]", text)
+
+
+def scrub(value, known=()):
+    """Every string of a record, masked before any of it is shortened: a cut secret has no shape left to find."""
+    if isinstance(value, str):
+        return redact(value, *known)
+    if isinstance(value, list):
+        return [scrub(item, known) for item in value]
+    if isinstance(value, dict):
+        return {key: scrub(item, known) for key, item in value.items()}
+    return value
+
+
+def secret_files(value):
+    """Every file a *_file key of the gate config names, at any depth: that is how the config points at a credential
+    the gate sends (the bot and dashboard tokens, the web search key), so a new one is masked without a list here."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key.endswith("_file") and isinstance(item, str):
+                yield Path(item)
+            else:
+                yield from secret_files(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from secret_files(item)
+
+
+def gate_secrets(config: dict) -> list:
+    """The secrets the gate holds, whole: every credential file its config names, the vault's private key, the Google
+    client secret and every grant's refresh token. None has a fixed shape, so SECRET alone lets them through."""
+    files = [*secret_files(config)]
+    if (config.get("vault") or {}).get("ssh_key"):
+        files.append(Path(config["vault"]["ssh_key"]))
+    known = [path.read_text().strip() for path in files if path.is_file()]
+    state = Path(config["state"])
+    if (state / "client_secret.json").exists():
+        client = json.loads((state / "client_secret.json").read_text())
+        known.append(str(client.get("installed", client).get("client_secret") or ""))
+    known += [str(json.loads(path.read_text()).get("refresh_token") or "") for path in sorted(state.glob("*-token.json"))]
+    # A title may hold only part of a many-line secret (the private key): each line long enough to be key material
+    # goes on its own too; redact() takes the whole key however its lines are joined.
+    known += [line.strip() for secret in known if "\n" in secret for line in secret.splitlines() if len(line.strip()) >= 16]
+    return [secret for secret in known if secret]
 
 
 def window_records(path: Path, cutoff: dt.datetime) -> list:
@@ -325,17 +383,18 @@ def post_summary(config: dict, hours: float) -> int:
     state = Path(config["state"])
     now = dt.datetime.now(dt.timezone.utc)
     cutoff = now - dt.timedelta(hours=hours)
-    changes = window_records(state / "changes.jsonl", cutoff)
-    denials = window_records(state / "denials.jsonl", cutoff)
+    known = gate_secrets(config)
+    changes = scrub(window_records(state / "changes.jsonl", cutoff), known)
+    denials = scrub(window_records(state / "denials.jsonl", cutoff), known)
     pending = []
     for path in sorted((state / "pending").glob("*.json")):
-        row = json.loads(path.read_text())
+        row = scrub(json.loads(path.read_text()), known)
         # A card merged into a batch card waits on that card, not on its own.
         if row.get("status", "pending") == "pending" and dt.datetime.fromisoformat(row["ts"]) >= cutoff:
             pending.append(row)
     batch_titles, batches = {}, []
     for path in sorted((state / "batches").glob("*.json")):
-        batch = json.loads(path.read_text())
+        batch = scrub(json.loads(path.read_text()), known)
         batch_titles[batch.get("id")] = str(batch.get("title") or "")
         if batch.get("status") == "pending" and dt.datetime.fromisoformat(batch["ts"]) >= cutoff:
             batches.append(batch)
@@ -348,7 +407,7 @@ def post_summary(config: dict, hours: float) -> int:
             data = json.loads((state / row["snapshot"]).read_text())
         except (KeyError, TypeError, OSError, ValueError):
             return ""
-        return str(data.get("title") or data.get("summary") or data.get("name") or "") if isinstance(data, dict) else ""
+        return redact(str(data.get("title") or data.get("summary") or data.get("name") or ""), *known) if isinstance(data, dict) else ""
 
     name = config.get("dori_name", "")
     content = message(changes, denials, pending, hours, name, snapshot_title, batches, batch_titles,
@@ -357,9 +416,8 @@ def post_summary(config: dict, hours: float) -> int:
     filename = f"gate-summary-{now.astimezone(KST):%Y-%m-%d}.md"
     base = urlsplit(config.get("discord_api_base", "https://discord.com/api/v10"))
     connection_class = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
-    token = Path(config["owner_proof"]["token_file"]).read_text().strip()
-    authorization = "Bot " + token
-    content, attachment = redact(content, token), redact(attachment, token)
+    authorization = "Bot " + Path(config["owner_proof"]["token_file"]).read_text().strip()
+    content, attachment = redact(content, *known), redact(attachment, *known)
     body, content_type = multipart({"content": content, "allowed_mentions": {"parse": []}, "flags": 4,
                                     "attachments": [{"id": 0, "filename": filename}]}, filename, attachment.encode())
     connection = connection_class(base.hostname, base.port, timeout=30)
@@ -396,7 +454,7 @@ def main() -> None:
         response = connection.getresponse()
         if response.status != 200:
             raise SystemExit(f"gate returned HTTP {response.status}")
-        changes = json.loads(response.read())
+        changes = scrub(json.loads(response.read()))
     finally:
         connection.close()
     if not changes:
