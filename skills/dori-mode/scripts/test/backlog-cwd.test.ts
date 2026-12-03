@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { addItem, BacklogError, readItem } from "../src/backlog.ts";
+import { pasteQuote } from "../src/powershell.ts";
 import { run } from "../src/run.ts";
 import { viaEnvFile } from "./fakes.ts";
 
@@ -71,4 +72,13 @@ test("CLI backlog add without --cwd is refused with places to run it again with 
   }
   const added = await backlogAdd("--cwd", repo);
   expect({ code: added.code, cwd: readItem(state, "q1")?.cwd }).toEqual({ code: 0, cwd: repo });
+});
+
+// The refusal's --cwd choices and the BACKLOG_HELD hint are pasted into the lead's shell: POSIX quoting there, and on
+// Windows, where the launcher runs PowerShell, a PowerShell literal whose straight and curly quotes are doubled
+test("a place to paste is quoted for the shell of its platform", () => {
+  const odd = "C:\\work\\it's \u2019 ; Write-Output injected; #";
+  expect(pasteQuote(odd, "win32")).toBe("'C:\\work\\it''s \u2019\u2019 ; Write-Output injected; #'");
+  expect(pasteQuote("/w/it's", "linux")).toBe("'/w/it'\\''s'");
+  expect(pasteQuote("/w/repo", "linux")).toBe("/w/repo");
 });

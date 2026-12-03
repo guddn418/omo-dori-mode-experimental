@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 import { currentTmuxSession } from "./aoe.ts";
-import { shellQuote } from "./herdr.ts";
+import { pasteQuote } from "./powershell.ts";
 import type { BudgetLimits } from "./supervision.ts";
 import { literalNewlineProblem } from "./messenger/literal-newline.ts";
 import { areaSignals, hasSignals, oneLine, tagsOf } from "./lane-signals.ts";
@@ -25,7 +25,7 @@ export const die = (message: string, code = 1): never => {
 // lanes are scanned, which makes no folder, so the refusal stays write-free
 type Scan = { readonly scan: () => Promise<{ readonly lanes: readonly Lane[] }> };
 export const cwdChoices = async (registry: Scan, defaultCwd: string): Promise<string> => {
-  const choices = [...(await recentPlaces(registry, defaultCwd)).map((c) => `--cwd ${shellQuote(c)} (a recent lane's place)`), `--cwd ${shellQuote(defaultCwd)} (defaultCwd: work outside any repo, e.g. QA, research, operations)`];
+  const choices = [...(await recentPlaces(registry, defaultCwd)).map((c) => `--cwd ${pasteQuote(c)} (a recent lane's place)`), `--cwd ${pasteQuote(defaultCwd)} (defaultCwd: work outside any repo, e.g. QA, research, operations)`];
   return `no --cwd; say where the change lives and run it again with ${choices.join(", or ")}`;
 };
 

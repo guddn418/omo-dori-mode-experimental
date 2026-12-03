@@ -10,7 +10,7 @@ import { laneTokenEnv, TokenFileError } from "./slack-token.ts";
 // or path.join, which collapse `..` on paper, so the OS resolves links and `..` for the lane exactly as it did for the
 // launcher and both find the same token home. One whose home moves when normalized (empty, `.`, `..`) names no config
 // file and is refused rather than letting the home check move up a directory.
-export const asGiven = (path: string): string => (isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`);
+const asGiven = (path: string): string => (isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`);
 
 // The three selectors alone, also for the lead-bound report command of a lane footer (upstream #284, reviews 1 and 2 of #529).
 export const homeSelectors = (config: Pick<DoriConfig, "stateDir">, env: Readonly<Record<string, string | undefined>> = process.env) => {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { run } from "../src/run.ts";
 import { viaEnvFile, withState } from "./fakes.ts";
@@ -37,9 +37,10 @@ test("a --cwd that is not a directory is refused before anything is written or a
       expect(r).toEqual({ code: 1, err: `LAUNCH_NO_CWD qa-paths: no directory ${cwd}; nothing was written or opened`, out: "", logged: false, stateMade: false });
       expect(readFileSync(brief, "utf8")).toBe("# brief\n");
     }
-    // a relative --cwd is read against where dori runs and kept as that absolute place
+    // a --cwd is kept as given, as before this port: no rewrite can change what the filesystem or the platform reads
+    // (a drive-relative C:repo on Windows); the refusal's suggestions skip relative records instead
     const r = await launch(state.dir, brief, "gone-rel");
-    expect(r.err).toBe(`LAUNCH_NO_CWD qa-paths: no directory ${resolve("gone-rel")}; nothing was written or opened`);
+    expect(r.err).toBe("LAUNCH_NO_CWD qa-paths: no directory gone-rel; nothing was written or opened");
   } finally {
     state.done();
   }
