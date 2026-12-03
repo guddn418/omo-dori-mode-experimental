@@ -10,14 +10,14 @@ import { viaEnvFile, withState } from "./fakes.ts";
 // program at all, so a launch that went on could not open a session either.
 const cli = join(import.meta.dir, "../src/cli.ts");
 
-const launch = async (dir: string, brief: string, cwd: string) => {
+const launch = async (dir: string, brief: string, cwd: string | undefined) => {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   const state = join(dir, "state");
   const r = await run(viaEnvFile([
     "env", "-u", "HERDR_PANE_ID", "-u", "HERDR_SOCKET_PATH", "-u", "HC_TERMINAL_ID", "-u", "DORI_RUNTIME",
     `PATH=${bin}`, `DORI_CONFIG=${join(dir, "missing.json")}`, `DORI_STATE_DIR=${state}`, `DORI_ENV_FILE=${join(dir, "missing.env")}`,
-    process.execPath, cli, "launch", "qa-paths", "--title", "t", "--brief", brief, "--done", "file /x", "--no-thread", "QA", "--model", "m", "--cwd", cwd,
+    process.execPath, cli, "launch", "qa-paths", "--title", "t", "--brief", brief, "--done", "file /x", "--no-thread", "QA", "--model", "m", ...(cwd === undefined ? [] : ["--cwd", cwd]),
   ]), { timeoutMs: 20_000 });
   return { code: r.code, err: r.err.trim(), out: r.out, logged: existsSync(join(state, "lanes.log")) };
 };
@@ -32,6 +32,24 @@ test("a --cwd that is not a directory is refused before anything is written or a
       expect(r).toEqual({ code: 1, err: `LAUNCH_NO_CWD qa-paths: no directory ${cwd}; nothing was written or opened`, out: "", logged: false });
       expect(readFileSync(brief, "utf8")).toBe("# brief\n");
     }
+  } finally {
+    state.done();
+  }
+});
+
+// upstream sisyphuslabs/dori-superagent#303 (https://github.com/sisyphuslabs/dori-superagent/pull/303, issue #302): a
+// brief that does not say where the change lives no longer starts a lane. Our launch names the place with --cwd, so a
+// launch without one is refused instead of opening silently in defaultCwd.
+test("a launch without --cwd is refused before anything is written or asked", async () => {
+  const state = withState();
+  try {
+    const brief = join(state.dir, "brief.md");
+    writeFileSync(brief, "Fix the login.\n");
+    const r = await launch(state.dir, brief, undefined);
+    expect({ code: r.code, out: r.out, logged: r.logged }).toEqual({ code: 1, out: "", logged: false });
+    expect(r.err).toStartWith("LAUNCH_NO_CWD qa-paths: no --cwd; ");
+    expect(r.err).toEndWith("; nothing was written or opened");
+    expect(readFileSync(brief, "utf8")).toBe("Fix the login.\n");
   } finally {
     state.done();
   }

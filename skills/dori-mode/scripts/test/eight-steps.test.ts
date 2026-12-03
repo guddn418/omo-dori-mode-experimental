@@ -58,7 +58,7 @@ test("dori launch --dry-run --ui orders ulw, the UI steps, the four fields, then
   const config = join(state.dir, "config.json");
   await Bun.write(config, JSON.stringify({ stateDir: state.dir, watchLog: join(state.dir, "watch.log"), defaultCwd: "/home/test", directives: { pickModel: "" } }));
   const brief = await briefFile(fields);
-  const r = await run(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "missing.env")}`, "bun", join(import.meta.dir, "../src/cli.ts"), "launch", "eight", "--title", "t", "--brief", brief, "--done", 'command ["bun","test"]', "--goal", "g", "--no-thread", "test lane", "--dry-run", "--ui"]);
+  const r = await run(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "missing.env")}`, "bun", join(import.meta.dir, "../src/cli.ts"), "launch", "eight", "--title", "t", "--brief", brief, "--done", 'command ["bun","test"]', "--goal", "g", "--no-thread", "test lane", "--cwd", state.dir, "--dry-run", "--ui"]);
   expect(r.code).toBe(0);
   expect(r.out).toContain("LAUNCH_STEPS_ADDED eight:");
   expect(r.out).toContain(`ulw\n\n${await uiSteps()}\n\n[목표] 로그인 고침\n[끝난 상태] x\n[사용자와 장면] y\n[넘으면 안 되는 선] 없음\n\n${await eightSteps()}\n\n위치: ~/app\n`);

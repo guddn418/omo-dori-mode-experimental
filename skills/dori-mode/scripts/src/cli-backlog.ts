@@ -22,7 +22,10 @@ const backlogCommand: Command = async (context) => {
       const last = lastRun(config.stateDir);
       console.log(`${state}${last ? `; last pass ${last.at}` : ""}`);
     } else if (sub === "add") {
-      const itemId = id ?? die("usage: dori backlog add <id> --title T --brief FILE --done \"...\"");
+      const itemId = id ?? die("usage: dori backlog add <id> --title T --brief FILE --done \"...\" --cwd DIR");
+      // as dori launch: the lead says where the change lives (upstream sisyphuslabs/dori-superagent#303,
+      // https://github.com/sisyphuslabs/dori-superagent/pull/303); the intake's own items keep defaultCwd
+      if (opt("cwd") === undefined) die(`BACKLOG_REFUSED no --cwd; name where the change lives: the repo, or ${config.defaultCwd} for work outside any repo (QA, research, operations); nothing was added`, 2);
       const ownerLink = opt("owner-link");
       const ownerProblem = ownerLink ? await ownerLinkProblem(ownerLink) : undefined;
       if (ownerLink && ownerProblem && !config.backlog.writeNeedsOwnerLink) die(`BACKLOG_REFUSED --owner-link ${ownerLink}: ${ownerProblem}`, 2);

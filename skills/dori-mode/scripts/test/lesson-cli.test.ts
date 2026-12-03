@@ -35,7 +35,7 @@ test("CLI add --global needs no lane, reaches a launch in any repo, and refuses 
     writeFileSync(brief, "Do the work.");
     // When the lead adds a global lesson and previews a launch.
     const added = await invoke(noPane, "lesson", "add", "--global", "--rule", "Delete bulky job data once results are saved", "--evidence", "slack:D1/4.1");
-    const preview = await invoke(noPane, "launch", "qa-new", "--title", "QA", "--brief", brief, "--done", "merged acme/app#1", "--no-thread", "qa", "--dry-run");
+    const preview = await invoke(noPane, "launch", "qa-new", "--title", "QA", "--brief", brief, "--done", "merged acme/app#1", "--no-thread", "qa", "--cwd", state.dir, "--dry-run");
     // Then the lesson is the lead's, the brief carries it, and a --cwd or a missing lane key without --global fails.
     expect(added.code).toBe(0);
     const stored = new Lessons(state.dir).read().lessons[0];
