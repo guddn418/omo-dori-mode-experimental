@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import { run } from "../src/run.ts";
 import { viaEnvFile, withState } from "./fakes.ts";
@@ -32,6 +32,9 @@ test("a --cwd that is not a directory is refused before anything is written or a
       expect(r).toEqual({ code: 1, err: `LAUNCH_NO_CWD qa-paths: no directory ${cwd}; nothing was written or opened`, out: "", logged: false, stateMade: false });
       expect(readFileSync(brief, "utf8")).toBe("# brief\n");
     }
+    // a relative --cwd is read against where dori runs and kept as that absolute place
+    const r = await launch(state.dir, brief, "gone-rel");
+    expect(r.err).toBe(`LAUNCH_NO_CWD qa-paths: no directory ${resolve("gone-rel")}; nothing was written or opened`);
   } finally {
     state.done();
   }
@@ -53,12 +56,19 @@ test("a launch without --cwd is refused before anything is written or asked", as
       expect(r.err).toEndWith("; nothing was written or opened");
     }
     expect(readFileSync(brief, "utf8")).toBe("Fix the login.\n");
-    // a lane record that cannot be read leaves the refusal as it is
-    mkdirSync(join(state.dir, "state", "lanes"), { recursive: true });
-    writeFileSync(join(state.dir, "state", "lanes", "bad.json"), "{");
-    const r = await launch(state.dir, brief, undefined);
+    // lane records that cannot be read, or that hold a relative place, a timestamp that is no string or a folder stat
+    // cannot read, leave the refusal as it is and suggest none of those places
+    const lanes = join(state.dir, "state", "lanes");
+    mkdirSync(join(state.dir, "locked", "inner"), { recursive: true });
+    mkdirSync(lanes, { recursive: true });
+    writeFileSync(join(lanes, "bad.json"), "{");
+    for (const [key, cwd, openedAt] of [["l-rel", ".", "2026-11-17T05:00:00Z"], ["l-time", state.dir, 5], ["l-locked", join(state.dir, "locked", "inner"), "2026-11-17T04:00:00Z"]] as const)
+      writeFileSync(join(lanes, `${key}.json`), JSON.stringify({ key, title: key, thread: "none", brief, done: "file /x", cwd, openedAt }));
+    chmodSync(join(state.dir, "locked"), 0o000);
+    const r = await launch(state.dir, brief, undefined).finally(() => chmodSync(join(state.dir, "locked"), 0o700));
     expect({ code: r.code, logged: r.logged }).toEqual({ code: 1, logged: false });
-    expect(r.err).toStartWith("LAUNCH_NO_CWD qa-paths: no --cwd; ");
+    expect(r.err).toStartWith("LAUNCH_NO_CWD qa-paths: no --cwd; say where the change lives and run it again with --cwd ");
+    expect(r.err).not.toContain("a recent lane's place");
   } finally {
     state.done();
   }

@@ -1,7 +1,7 @@
 // dori backlog add --cwd: a directory that is not there is refused at add, not hours later when a pass starts the lane in it
 // (upstream #245, https://github.com/sisyphuslabs/dori-superagent/pull/245).
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,7 +21,10 @@ beforeEach(() => {
   brief = join(root, "brief.md");
   writeFileSync(brief, "ulw\n\n[목표] read a file\n");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  if (existsSync(join(root, "locked"))) chmodSync(join(root, "locked"), 0o700);
+  rmSync(root, { recursive: true, force: true });
+});
 
 test("add refuses a --cwd that is missing or a file and stores nothing; a real directory is kept; no --cwd stays without one", () => {
   // Given / When / Then
@@ -51,6 +54,13 @@ test("CLI backlog add without --cwd is refused with places to run it again with 
   for (const [key, cwd, openedAt] of [["l-repo", repo, "2026-11-17T03:00:00Z"], ["l-gone", join(root, "gone"), "2026-11-17T02:00:00Z"], ["l-home", home, "2026-11-17T01:00:00Z"]] as const)
     writeFileSync(join(state, "lanes", `${key}.json`), JSON.stringify({ key, title: key, thread: "none", brief: brief, done: "file /x", cwd, openedAt }));
   writeFileSync(join(state, "lanes", "bad.json"), "{");
+  // and newer records no suggestion may come from: a relative place (its base is unknown), a timestamp that is no string,
+  // and a place whose folder cannot be read (stat fails with EACCES, not ENOENT)
+  mkdirSync(join(root, "other"));
+  mkdirSync(join(root, "locked", "inner"), { recursive: true });
+  for (const [key, cwd, openedAt] of [["l-rel", ".", "2026-11-17T05:00:00Z"], ["l-time", join(root, "other"), 5], ["l-locked", join(root, "locked", "inner"), "2026-11-17T04:00:00Z"]] as const)
+    writeFileSync(join(state, "lanes", `${key}.json`), JSON.stringify({ key, title: key, thread: "none", brief: brief, done: "file /x", cwd, openedAt }));
+  chmodSync(join(root, "locked"), 0o000);
   const backlogAdd = (...extra: string[]) => run(viaEnvFile(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state}`, `DORI_ENV_FILE=${join(root, "missing.env")}`,
     process.execPath, cli, "backlog", "add", "q1", "--title", "t", "--brief", brief, "--done", "file /tmp/x", "--no-thread", "qa", ...extra]), { timeoutMs: 20_000 });
   // When / Then: no --cwd, an empty and a blank one are refused alike, with the places quoted for a shell

@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 
 import { currentTmuxSession } from "./aoe.ts";
 import { shellQuote } from "./herdr.ts";
@@ -21,12 +22,26 @@ export const die = (message: string, code = 1): never => {
 // What dori launch and backlog add without --cwd print after their token: the lead says where the change lives (upstream
 // sisyphuslabs/dori-superagent#303, https://github.com/sisyphuslabs/dori-superagent/pull/303) and can run it again with
 // one of these as written, quoted for a shell: the places of the newest lanes that still exist, then defaultCwd. The
-// lanes are scanned, which makes no folder and skips a record it cannot read, so the refusal stays write-free and sure
-export const cwdChoices = async (registry: { readonly scan: () => Promise<{ readonly lanes: readonly Lane[] }> }, defaultCwd: string): Promise<string> => {
-  const lanes = [...(await registry.scan()).lanes].sort((a, b) => b.openedAt.localeCompare(a.openedAt));
-  const recent = [...new Set(lanes.map((l) => l.cwd ?? ""))].filter((c) => c !== "" && c !== defaultCwd && statSync(c, { throwIfNoEntry: false })?.isDirectory()).slice(0, 2);
-  const choices = [...recent.map((c) => `--cwd ${shellQuote(c)} (a recent lane's place)`), `--cwd ${shellQuote(defaultCwd)} (defaultCwd: work outside any repo, e.g. QA, research, operations)`];
+// lanes are scanned, which makes no folder, so the refusal stays write-free
+type Scan = { readonly scan: () => Promise<{ readonly lanes: readonly Lane[] }> };
+export const cwdChoices = async (registry: Scan, defaultCwd: string): Promise<string> => {
+  const choices = [...(await recentPlaces(registry, defaultCwd)).map((c) => `--cwd ${shellQuote(c)} (a recent lane's place)`), `--cwd ${shellQuote(defaultCwd)} (defaultCwd: work outside any repo, e.g. QA, research, operations)`];
   return `no --cwd; say where the change lives and run it again with ${choices.join(", or ")}`;
+};
+
+// A hint, never a reason to lose the refusal: a scan that fails offers defaultCwd alone, and a place counts only from a
+// record with a string timestamp, only when absolute (a relative one's base is unknown) and only as a folder stat reads
+const recentPlaces = async (registry: Scan, defaultCwd: string): Promise<string[]> => {
+  const lanes = await registry.scan().then((s) => s.lanes, () => []);
+  const placed = lanes.filter((l) => typeof l.openedAt === "string" && typeof l.cwd === "string" && isAbsolute(l.cwd) && l.cwd !== defaultCwd);
+  const isDir = (c: string): boolean => {
+    try {
+      return statSync(c).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  return [...new Set([...placed].sort((a, b) => b.openedAt.localeCompare(a.openedAt)).map((l) => l.cwd ?? ""))].filter(isDir).slice(0, 2);
 };
 
 // The Slack token from DORI_SLACK_TOKEN, else the file DORI_SLACK_TOKEN_FILE names (#201); a bad token file is a clear
