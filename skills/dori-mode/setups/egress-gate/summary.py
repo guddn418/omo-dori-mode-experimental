@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""Print a Korean daily change summary, or nothing when there are no changes."""
+"""Print a Korean daily change summary, or nothing when there are no changes.
+
+Masking, and what it does not promise. Titles come from the Dori's own requests, so a tool can echo a secret it saw
+by mistake. Every record is masked before any title is shortened, in the post and the attachment alike:
+- every secret the gate holds now (each file a `*_file` config key names, the vault `ssh_key`, the Google client
+  secret, every `*-token.json` refresh token), as written or with any whitespace between its parts, and each line of a
+  many-line secret that is at least 16 characters on its own;
+- token-shaped strings (SECRET below), whoever they belong to.
+Not masked, on purpose: a secret's old value after the file was replaced (the masker reads the files at posting time;
+keeping retired values to match them would hold secrets longer), an encoded form (base64, URL or JSON escapes,
+characters split by spaces, reversed text), and a key line under 16 characters seen apart from the rest of its key
+(masking it would mask unrelated text). The post goes only to the owner's approval channel; a secret seen there is
+rotated, which is the remedy for a leaked one anyway.
+"""
 import argparse
 import collections
 import datetime as dt

@@ -547,6 +547,10 @@ the bot and dashboard tokens and the web search key, the vault's `ssh_key` whole
 secret, every `*-token.json` refresh token), whatever their shape, plus token-shaped strings
 (Discord bot, Google access/refresh, Slack, GitHub classic and fine-grained) are masked as `[가림]` in every
 record before a title is shortened, so neither the post nor the attachment keeps a secret or the head of one.
+Not masked, on purpose: a secret's old value after its file was replaced (the summary reads the files when it
+posts; keeping retired values would hold secrets longer), encoded forms (base64, URL or JSON escapes, characters
+split by spaces, reversed text), and a key line under 16 characters seen apart from its key. The post goes only to
+the owner's approval channel; a secret seen there is rotated, the remedy for a leaked one anyway.
 Cards merged into a batch card are not counted as waiting. Drive creates and copies are
 journaled with the request's file `name` when Google's answer has none (a Dori asking `fields=id`) and
 `folders: [{id, name}]` for their parents; a move (`files.update` with `addParents`) is journaled with
