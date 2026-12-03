@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { envFilePath, loadEnvFile } from "../../scripts/src/config.ts";
+import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { realClock, run, type Clock, type Runner } from "../../scripts/src/run.ts";
 
 export type KeepOptions = {
@@ -28,6 +29,7 @@ export type KeepOptions = {
   readonly maxFails: number;
   readonly restMs: number;
   readonly pauseFile: string;
+  readonly inbox: string; // the Dori's inbox: a stop appends one vpn-keep-stop row there for the lead
 };
 export type KeepConfig = { readonly on: false; readonly reason: string } | { readonly on: true; readonly options: KeepOptions };
 
@@ -44,7 +46,7 @@ const num = (doc: Record<string, unknown>, key: string, fallback: number): numbe
 };
 
 // Any config that is not enabled: true is off. An enabled config with a missing or wrong value throws.
-export const keepConfig = (raw: unknown, home: string = homedir()): KeepConfig => {
+export const keepConfig = (raw: unknown, home: string = homedir(), env: Record<string, string | undefined> = process.env): KeepConfig => {
   if (raw === undefined) return { on: false, reason: "no config file" };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("config must be a JSON object");
   const doc = raw as Record<string, unknown>;
@@ -76,6 +78,8 @@ export const keepConfig = (raw: unknown, home: string = homedir()): KeepConfig =
       maxFails: num(doc, "maxFails", 3),
       restMs: num(doc, "restMs", 15 * 60_000),
       pauseFile: tilde(str(doc, "pauseFile", "/tmp/moodori-vpn-keep.pause"), home),
+      // the same default as the other inbox writers (kakao-watch, upstream-watch)
+      inbox: tilde(str(doc, "inbox", env["DORI_DISCORD_INBOX"] || join(env["DORI_STATE_DIR"] || join(home, ".dori", "state"), "discord", "inbox.jsonl")), home),
     },
   };
 };
@@ -232,7 +236,9 @@ export const typeInto = async (send: Send, contextId: number, name: string, text
   if (focused !== true) throw new Error(`${name} field not found or not focused`);
   await send("Input.insertText", { text });
   const length = await evalIn(send, contextId, `(()=>{const e=document.querySelector('[name=${name}]');return e&&document.activeElement===e?e.value.length:-1})()`);
-  if (length !== text.length) throw new Error(`${name} field holds ${length} characters, not ${text.length}`);
+  // no length in the message: the log would keep the secret's length (and a field cut short at its maxlength, nearly it)
+  if (length === -1) throw new Error(`${name} field lost focus while typing`);
+  if (length !== text.length) throw new Error(`${name} field holds other text than was typed`);
 };
 const clickIn = async (send: Send, contextId: number, what: string, find: string): Promise<void> => {
   const found = await evalIn(send, contextId, `(()=>{const e=${find};if(!e)return false;setTimeout(()=>e.click(),0);return true})()`);
@@ -392,7 +398,22 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     ensureAgents,
     login,
     sent: () => sent,
-    stop: async (why) => { await Bun.write(o.pauseFile, `${new Date(clock.now()).toISOString()} ${why}\n`); },
+    // The pause file, then one row the lead's inbox monitor sees whether or not the pause file was written (the kind of
+    // failure only, never the portal's text). An inbox that cannot be written is logged and
+    // changes nothing; only an unwritten pause file rejects, so keepTick holds the stop in memory (STOP_NOT_SAVED).
+    stop: async (why) => {
+      const ts = new Date(clock.now()).toISOString();
+      const unsaved = await Bun.write(o.pauseFile, `${ts} ${why}\n`).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      // only the kind of failure goes out: FAIL and no cert carry the portal's dialog text, which may echo what was typed
+      const reason = `RELOGIN ${/^RELOGIN (FAIL|no cert|no otp field|ERR)\b/.exec(why)?.[1] ?? "other"}`;
+      const until = unsaved ? `${o.pauseFile} could not be written, so no login until the keep is restarted` : `no login until ${o.pauseFile} is removed`;
+      try {
+        appendInboxRow(o.inbox, { ts, id: `vpn-keep-stop-${ts}`, kind: "vpn-keep-stop", reason, pauseFile: o.pauseFile, ...(unsaved ? { pauseNotSaved: unsaved } : {}), content: `VPN keep stopped (${reason}): the account was sent and the VPN did not come up; ${until}` });
+      } catch (e) {
+        console.log(`${ts} STOP_NOTICE_FAILED ${o.inbox} (${e instanceof Error ? e.message : String(e)})`);
+      }
+      if (unsaved) throw new Error(unsaved);
+    },
     wait: (ms) => clock.sleep(ms),
     restartAgent: async () => { await ps(`Stop-Process -Name SecuwayUPort -Force -ErrorAction SilentlyContinue; Start-Sleep 2; Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}; Start-Sleep 8`); },
     // Lists the msedge processes, stops only those edgePids picks (pids, never a name), starts edgeTask again and

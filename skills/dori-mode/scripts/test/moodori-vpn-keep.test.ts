@@ -8,7 +8,7 @@ const KEEP = join(import.meta.dir, "../../setups/moodori-vpn-keep/keep.ts");
 
 const BASE = { enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["printf", "id\\npw\\n"], motpFile: "~/motp.json" };
 const options = (over: Record<string, unknown> = {}): KeepOptions => {
-  const c = keepConfig({ ...BASE, ...over }, "/home/x");
+  const c = keepConfig({ ...BASE, ...over }, "/home/x", {});
   if (!c.on) throw new Error("expected on");
   return c.options;
 };
@@ -20,7 +20,7 @@ test("vpn keep is off without a config file or without enabled: true, and an ena
   expect(options()).toEqual({
     pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["printf", "id\\npw\\n"], motpFile: "/home/x/motp.json",
     secuwayTask: "moodori-secuway", edgeTask: "moodori-edge", edgeProfile: "moodori-edge", edgePort: 9222, cdpPort: 9224,
-    days: [1, 2, 3, 4, 5], hours: [8, 20], timeZone: "Asia/Seoul", intervalMs: 60000, maxFails: 3, restMs: 900000, pauseFile: "/tmp/moodori-vpn-keep.pause",
+    days: [1, 2, 3, 4, 5], hours: [8, 20], timeZone: "Asia/Seoul", intervalMs: 60000, maxFails: 3, restMs: 900000, pauseFile: "/tmp/moodori-vpn-keep.pause", inbox: "/home/x/.dori/state/discord/inbox.jsonl",
   });
 });
 
@@ -240,7 +240,7 @@ test("a field that is missing, not focused, throws in the page or does not hold 
   expect(await flow({ otpChoice: false })).toEqual({ r: "THROW OTP login choice not found or not chosen", typed: [], clicked: [] });
   expect(await flow({ focus: { userpw: false } })).toEqual({ r: "THROW userpw field not found or not focused", typed: ["userid=the-id"], clicked: [] });
   expect(await flow({ throwOn: "userid" })).toEqual({ r: "THROW page script failed: TypeError: e is null", typed: [], clicked: [] });
-  expect(await flow({ holds: { userpw: 3 } })).toEqual({ r: "THROW userpw field holds 3 characters, not 6", typed: ["userid=the-id", "userpw=the-pw"], clicked: [] });
+  expect(await flow({ holds: { userpw: 3 } })).toEqual({ r: "THROW userpw field holds other text than was typed", typed: ["userid=the-id", "userpw=the-pw"], clicked: [] });
   expect(await flow({ focus: { usersms: false } })).toEqual({ r: "THROW usersms field not found or not focused", typed: ["userid=the-id", "userpw=the-pw"], clicked: ["login"] });
   expect(await flow({ noOtpField: true })).toEqual({ r: "no otp field", typed: ["userid=the-id", "userpw=the-pw"], clicked: ["login"] });
 });
