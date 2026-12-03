@@ -186,10 +186,8 @@ test("a mention seen twice and retried is one row; userless bot, own, edited and
   // Then
   expect(slack.acks).toContain("env-retry");
   expect(w.rows().map((r) => [r["id"], r["addressed"], r["reply_thread"]])).toEqual([
-    ["1700000000.000300", "mention", "1700000000.000300"],
-    ["1700000000.000310", null, "1700000000.000310"],
-    ["1700000000.000335", "mention", "1700000000.000335"],
-    ["1700000000.000600", "own-thread", "1700000000.000500"],
+    ["1700000000.000300", "mention", "1700000000.000300"], ["1700000000.000310", null, "1700000000.000310"],
+    ["1700000000.000335", "mention", "1700000000.000335"], ["1700000000.000600", "own-thread", "1700000000.000500"],
   ]);
   expect(w.msgs()).toEqual(["SLACK_MSG C1 1700000000.000300 mention name-UGUEST: <@UBOT> 자료 있어?", "SLACK_MSG C1 1700000000.000335 mention name-UOTHERAPP: <@UBOT> ping from another app", "SLACK_MSG C1 1700000000.000500 own-thread name-UGUEST: 태그 없이 스레드 답"]);
   // eyes on the three addressed messages, once each, and on nothing else
@@ -208,10 +206,8 @@ test("a channel message that calls the Dori by name (DORI_SLACK_MENTION) wakes t
   await slack.until("three name SLACK_MSG lines", () => w.msgs().length === 3);
   // Then
   expect(w.rows().map((r) => [r["id"], r["addressed"], r["mentions_self"]])).toEqual([
-    ["1700000000.000800", "name", true],
-    ["1700000000.000810", null, false],
-    ["1700000000.000820", "name", true],
-    ["1700000000.000830", "name", true],
+    ["1700000000.000800", "name", true], ["1700000000.000810", null, false],
+    ["1700000000.000820", "name", true], ["1700000000.000830", "name", true],
   ]);
   expect(w.msgs()).toEqual(["SLACK_MSG C1 1700000000.000800 name name-UOWNER (owner): 옥돌아 들리면 대답해봐", "SLACK_MSG C1 1700000000.000820 name name-UOTHERAPP: okdori status ping", "SLACK_MSG C1 1700000000.000830 name name-UGUEST: OkDori, 자료 있어?"]);
   expect(slack.calls.filter((c) => c.method === "reactions.add").map((c) => c.body["timestamp"])).toEqual(["1700000000.000800", "1700000000.000820", "1700000000.000830"]);
