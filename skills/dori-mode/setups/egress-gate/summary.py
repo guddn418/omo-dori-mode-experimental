@@ -23,11 +23,39 @@ SECRET = re.compile(r"[\w-]{23,28}\.[\w-]{6}\.[\w-]{27,}|ya29\.[\w.-]+|1//[\w-]{
 
 
 def redact(text: str, *known: str) -> str:
-    """The post and its attachment are read by people: never a credential, the gate's own bot token first."""
-    for secret in known:
+    """The post and its attachment are read by people: never a credential, the gate's own secrets first (the
+    longest first, so one that holds another goes whole)."""
+    for secret in sorted(known, key=len, reverse=True):
         if secret:
             text = text.replace(secret, "[가림]")
     return SECRET.sub("[가림]", text)
+
+
+def scrub(value, known=()):
+    """Every string of a record, masked before any of it is shortened: a cut secret has no shape left to find."""
+    if isinstance(value, str):
+        return redact(value, *known)
+    if isinstance(value, list):
+        return [scrub(item, known) for item in value]
+    if isinstance(value, dict):
+        return {key: scrub(item, known) for key, item in value.items()}
+    return value
+
+
+def gate_secrets(config: dict) -> list:
+    """The secrets the gate holds, whole: the bot and dashboard tokens, the Google client secret and every grant's
+    refresh token. None has a fixed shape, so SECRET alone lets them through."""
+    known = [Path(config["owner_proof"]["token_file"]).read_text().strip()]
+    for key in ("owner_order", "owner_todo"):
+        token_file = (config.get(key) or {}).get("token_file")
+        if token_file and Path(token_file).exists():
+            known.append(Path(token_file).read_text().strip())
+    state = Path(config["state"])
+    if (state / "client_secret.json").exists():
+        client = json.loads((state / "client_secret.json").read_text())
+        known.append(str(client.get("installed", client).get("client_secret") or ""))
+    known += [str(json.loads(path.read_text()).get("refresh_token") or "") for path in sorted(state.glob("*-token.json"))]
+    return [secret for secret in known if secret]
 
 
 def window_records(path: Path, cutoff: dt.datetime) -> list:
@@ -325,17 +353,18 @@ def post_summary(config: dict, hours: float) -> int:
     state = Path(config["state"])
     now = dt.datetime.now(dt.timezone.utc)
     cutoff = now - dt.timedelta(hours=hours)
-    changes = window_records(state / "changes.jsonl", cutoff)
-    denials = window_records(state / "denials.jsonl", cutoff)
+    known = gate_secrets(config)
+    changes = scrub(window_records(state / "changes.jsonl", cutoff), known)
+    denials = scrub(window_records(state / "denials.jsonl", cutoff), known)
     pending = []
     for path in sorted((state / "pending").glob("*.json")):
-        row = json.loads(path.read_text())
+        row = scrub(json.loads(path.read_text()), known)
         # A card merged into a batch card waits on that card, not on its own.
         if row.get("status", "pending") == "pending" and dt.datetime.fromisoformat(row["ts"]) >= cutoff:
             pending.append(row)
     batch_titles, batches = {}, []
     for path in sorted((state / "batches").glob("*.json")):
-        batch = json.loads(path.read_text())
+        batch = scrub(json.loads(path.read_text()), known)
         batch_titles[batch.get("id")] = str(batch.get("title") or "")
         if batch.get("status") == "pending" and dt.datetime.fromisoformat(batch["ts"]) >= cutoff:
             batches.append(batch)
@@ -348,7 +377,7 @@ def post_summary(config: dict, hours: float) -> int:
             data = json.loads((state / row["snapshot"]).read_text())
         except (KeyError, TypeError, OSError, ValueError):
             return ""
-        return str(data.get("title") or data.get("summary") or data.get("name") or "") if isinstance(data, dict) else ""
+        return redact(str(data.get("title") or data.get("summary") or data.get("name") or ""), *known) if isinstance(data, dict) else ""
 
     name = config.get("dori_name", "")
     content = message(changes, denials, pending, hours, name, snapshot_title, batches, batch_titles,
@@ -357,9 +386,8 @@ def post_summary(config: dict, hours: float) -> int:
     filename = f"gate-summary-{now.astimezone(KST):%Y-%m-%d}.md"
     base = urlsplit(config.get("discord_api_base", "https://discord.com/api/v10"))
     connection_class = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
-    token = Path(config["owner_proof"]["token_file"]).read_text().strip()
-    authorization = "Bot " + token
-    content, attachment = redact(content, token), redact(attachment, token)
+    authorization = "Bot " + known[0]
+    content, attachment = redact(content, *known), redact(attachment, *known)
     body, content_type = multipart({"content": content, "allowed_mentions": {"parse": []}, "flags": 4,
                                     "attachments": [{"id": 0, "filename": filename}]}, filename, attachment.encode())
     connection = connection_class(base.hostname, base.port, timeout=30)
@@ -396,7 +424,7 @@ def main() -> None:
         response = connection.getresponse()
         if response.status != 200:
             raise SystemExit(f"gate returned HTTP {response.status}")
-        changes = json.loads(response.read())
+        changes = scrub(json.loads(response.read()))
     finally:
         connection.close()
     if not changes:

@@ -542,9 +542,11 @@ request or a `/api/v10/` path on the Discord port; only the host for any other p
 included, since such a path can be a capability; the journal decodes a path before masking webhook and
 interaction tokens, so a percent-encoded id keeps no token, and a still-encoded path is shown by host only) and every
 waiting card with its link, a waiting batch card item by item (kind, names, refs, state). It never
-carries request bodies or headers, and the gate's bot token plus token-shaped strings (Discord bot,
-Google access/refresh, Slack, GitHub classic and fine-grained) are masked as `[가림]` in the post and the
-attachment. Cards merged into a batch card are not counted as waiting. Drive creates and copies are
+carries request bodies or headers. The secrets the gate holds (bot and dashboard tokens, the Google
+client secret, every `*-token.json` refresh token), whatever their shape, plus token-shaped strings
+(Discord bot, Google access/refresh, Slack, GitHub classic and fine-grained) are masked as `[가림]` in every
+record before a title is shortened, so neither the post nor the attachment keeps a secret or the head of one.
+Cards merged into a batch card are not counted as waiting. Drive creates and copies are
 journaled with the request's file `name` when Google's answer has none (a Dori asking `fields=id`) and
 `folders: [{id, name}]` for their parents; a move (`files.update` with `addParents`) is journaled with
 `folders` for where it went, so moves into different folders are different jobs. Optional config `"dori_name"` names the Dori in the head

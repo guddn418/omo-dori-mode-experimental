@@ -3703,6 +3703,34 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(secret, text)
         self.assertIn("bot [가림]", attachment)
 
+    async def test_summary_masks_the_gates_own_secrets_whole_before_a_title_is_shortened(self):
+        # Given: titles carrying the gate's own secrets, none token-shaped (client secret, refresh tokens of the
+        # default and a named grant, the dashboard token, the bot token), and a GitHub token longer than a post title.
+        self.approval()
+        now = dt.datetime.now(dt.timezone.utc)
+        client = json.loads((self.state / "client_secret.json").read_text())
+        client["installed"]["client_secret"] = "client-value-with-no-token-shape"
+        (self.state / "client_secret.json").write_text(json.dumps(client))
+        (self.state / "night-token.json").write_text('{"refresh_token":"night-refresh-value"}')
+        secrets = ["ghp_" + "A" * 36, "client-value-with-no-token-shape", "refresh-secret", "night-refresh-value",
+                   "dashboard-secret", (self.state / "bot").read_text().strip()]
+        changes = [{"id": f"c{i}", "ts": (now - dt.timedelta(hours=1, seconds=-i)).isoformat(), "uid": 1004,
+                    "api": "drive", "op": "files.create", "method": "POST", "status": 200,
+                    "resource": {"id": f"file{i}", "name": "secret " + value},
+                    "owner_message": f"https://discord.com/channels/10/77/{1574347147820662897 + i}",
+                    "folders": [], "snapshot": None, "restorable": False} for i, value in enumerate(secrets)]
+        self.write_day(changes)
+        with contextlib.redirect_stdout(io.StringIO()):
+            await asyncio.to_thread(summary.post_summary, self.config, 24)
+        (message,) = self.attachments
+        (attachment,) = self.attachments[message].values()
+        # Then: no secret, whole or as the head a shortened title would keep, is in the post or the attachment.
+        for text in (self.cards[message], attachment):
+            for value in secrets:
+                self.assertNotIn(value[:12], text)
+        self.assertIn("secret [가림]", self.cards[message])
+        self.assertEqual(attachment.count("secret [가림]"), len(secrets))
+
     async def test_summary_keeps_a_discord_port_path_only_when_it_is_the_discord_api(self):
         # Review 1 of #518 (finding 1): every refusal on the Discord port kept its whole path, so a webhook capability
         # sent there wrongly went into the attachment.
