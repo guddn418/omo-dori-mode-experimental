@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { keepConfig, keepTick, linkFrom, typeInto, type KeepDeps, type KeepOptions, type Link } from "../../setups/moodori-vpn-keep/keep.ts";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { keepConfig, keepTick, linkFrom, realDeps, typeInto, type KeepDeps, type KeepOptions, type Link } from "../../setups/moodori-vpn-keep/keep.ts";
 
 const options = (): KeepOptions => {
   const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: "/x/motp.json" });
@@ -119,4 +122,18 @@ test("a field that does not hold the typed secret fails without naming its lengt
     return typeInto(send, 1, "userpw", "secret123").then(() => "typed", (e: Error) => e.message);
   };
   expect([await typeAnswering(8), await typeAnswering(-1)]).toEqual(["userpw field holds other text than was typed", "userpw field lost focus while typing"]);
+});
+
+test("the inbox row names only the kind of failure: a portal dialog that echoes a secret never reaches it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vpn-keep-reason-"));
+  const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: "/x/motp.json", pauseFile: join(dir, "pause"), inbox: join(dir, "inbox.jsonl") }, "/home/x", {});
+  if (!c.on) throw new Error("expected on");
+  const d = realDeps(c.options, async () => ({ code: 0, out: "", err: "" }), { now: () => 0, sleep: async () => {} });
+  const kinds = [];
+  for (const why of ["RELOGIN FAIL pw SENTINEL-123 is wrong", "RELOGIN no cert id SENTINEL-123|locked", "RELOGIN no otp field", "RELOGIN ERR typed SENTINEL-123", "RELOGIN OK portal, VPN still down SENTINEL-123"]) await d.stop(why);
+  for (const line of readFileSync(join(dir, "inbox.jsonl"), "utf8").trim().split("\n")) kinds.push(JSON.parse(line) as { reason: string; content: string });
+  expect({ reasons: kinds.map((k) => k.reason), leaked: kinds.filter((k) => JSON.stringify(k).includes("SENTINEL")).length }).toEqual({
+    reasons: ["RELOGIN FAIL", "RELOGIN no cert", "RELOGIN no otp field", "RELOGIN ERR", "RELOGIN other"],
+    leaked: 0,
+  });
 });

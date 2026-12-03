@@ -398,13 +398,14 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     ensureAgents,
     login,
     sent: () => sent,
-    // The pause file, then one row the lead's inbox monitor sees whether or not the pause file was written (no secret:
-    // the round's RELOGIN line is already in the log and the pause file). An inbox that cannot be written is logged and
+    // The pause file, then one row the lead's inbox monitor sees whether or not the pause file was written (the kind of
+    // failure only, never the portal's text). An inbox that cannot be written is logged and
     // changes nothing; only an unwritten pause file rejects, so keepTick holds the stop in memory (STOP_NOT_SAVED).
     stop: async (why) => {
       const ts = new Date(clock.now()).toISOString();
       const unsaved = await Bun.write(o.pauseFile, `${ts} ${why}\n`).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
-      const reason = why.trim();
+      // only the kind of failure goes out: FAIL and no cert carry the portal's dialog text, which may echo what was typed
+      const reason = `RELOGIN ${/^RELOGIN (FAIL|no cert|no otp field|ERR)\b/.exec(why)?.[1] ?? "other"}`;
       const until = unsaved ? `${o.pauseFile} could not be written, so no login until the keep is restarted` : `no login until ${o.pauseFile} is removed`;
       try {
         appendInboxRow(o.inbox, { ts, id: `vpn-keep-stop-${ts}`, kind: "vpn-keep-stop", reason, pauseFile: o.pauseFile, ...(unsaved ? { pauseNotSaved: unsaved } : {}), content: `VPN keep stopped (${reason}): the account was sent and the VPN did not come up; ${until}` });

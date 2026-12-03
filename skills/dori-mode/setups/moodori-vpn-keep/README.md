@@ -46,7 +46,8 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    bookmark page (`FAIL`, `no cert`, `no otp field` or an error after the click: maybe a wrong or stale password or
    MOTP code, which the portal counts toward locking the account), is a stop: it writes `pauseFile` (the UTC time and
    the round's `RELOGIN` line), appends one row of kind `vpn-keep-stop` to the Dori's inbox (`inbox`: `ts`, `id`,
-   `reason` = the `RELOGIN` line, `pauseFile`, `content`; never the account or a code) and logs `STOP ...`, and no
+   `reason` = only the kind of failure, `RELOGIN FAIL|no cert|no otp field|ERR|other`, never the portal's dialog text,
+   `pauseFile`, `content`; never the account or a code) and logs `STOP ...`, and no
    check logs in again until someone has checked the account and removed the file. A bookmark page without the
    connection is no stop: the portal took the account and the code.
    The lead's inbox monitor sees that row: the lead tells the owner in one line (the reason and that the VPN stays

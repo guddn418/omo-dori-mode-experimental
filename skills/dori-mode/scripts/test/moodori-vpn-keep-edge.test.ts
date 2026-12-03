@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,8 +83,8 @@ const MON_0841_KST = new Date("2026-11-08T23:41:00Z");
 // every wait of the flow is instant and the 10 s CDP timeouts never fire; at 15 s into a TOTP period the flow
 // itself never waits 10 s or more for a fresh code
 const clock = { now: () => 15_000, sleep: (ms: number) => (ms >= 10_000 ? new Promise<void>(() => {}) : Promise.resolve()) };
-// pauseIsDir: the pause file path is a folder, so writing it fails (EISDIR)
-const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage = {}, ticks = 1, pauseIsDir = false) => {
+// pauseIsDir, inboxIsDir: that path is a folder, so writing it fails (EISDIR)
+const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage = {}, ticks = 1, pauseIsDir = false, inboxIsDir = false) => {
   const { pc, edge, runner } = fakePc(edgeRestartHelps, endsAtBookmark, page);
   const dir = mkdtempSync(join(tmpdir(), "vpn-keep-edge-"));
   const motp = join(dir, "motp.json");
@@ -92,6 +92,7 @@ const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPa
   const pauseFile = join(dir, "pause"); // never the host's own /tmp/moodori-vpn-keep.pause
   if (pauseIsDir) mkdirSync(pauseFile);
   const inbox = join(dir, "state", "discord", "inbox.jsonl"); // never the host's own inbox
+  if (inboxIsDir) mkdirSync(inbox, { recursive: true });
   const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: motp, cdpPort: edge.port, pauseFile, inbox });
   if (!c.on) throw new Error("expected on");
   const o: KeepOptions = c.options;
@@ -105,7 +106,7 @@ const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPa
     edge.stop(true);
   }
   const pause = existsSync(pauseFile) && !pauseIsDir ? readFileSync(pauseFile, "utf8") : null;
-  const notices = existsSync(inbox) ? readFileSync(inbox, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+  const notices = existsSync(inbox) && !inboxIsDir ? readFileSync(inbox, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
   return { logs, agentRestarts: pc.agentRestarts, edgeRestarts: pc.edgeRestarts, steps: pc.steps, links: pc.links, pauseFile, pause, notices };
 };
 
@@ -212,4 +213,20 @@ test("a stop whose pause file cannot be written still tells the lead, says the s
     logins: 1,
     notices: [{ kind: "vpn-keep-stop", pauseNotSaved: true, content: `VPN keep stopped (RELOGIN FAIL): the account was sent and the VPN did not come up; ${r.pauseFile} could not be written, so no login until the keep is restarted` }],
   });
+});
+
+test("an inbox that cannot be written logs STOP_NOTICE_FAILED and the stop holds, whether or not the pause file was written", async () => {
+  const printed: string[] = [];
+  const spy = spyOn(console, "log").mockImplementation((line: unknown) => { printed.push(String(line)); });
+  try {
+    const saved = await tick(true, false, { ready: true, noTunnel: true }, 2, false, true);
+    const unsaved = await tick(true, false, { ready: true, noTunnel: true }, 2, true, true);
+    expect([saved, unsaved].map((r) => ({ logins: r.steps.filter((x) => x === "login").length, stop: r.logs.filter((l) => l.startsWith("STOP")).map((l) => l.split(" ")[0]), pauseWritten: r.pause !== null }))).toEqual([
+      { logins: 1, stop: ["STOP"], pauseWritten: true },
+      { logins: 1, stop: ["STOP_NOT_SAVED"], pauseWritten: false },
+    ]);
+    expect(printed.filter((l) => / STOP_NOTICE_FAILED .*inbox\.jsonl \(.+\)$/.test(l)).length).toBe(2);
+  } finally {
+    spy.mockRestore();
+  }
 });
