@@ -57,14 +57,19 @@ def secret_files(value):
 
 
 def gate_secrets(config: dict) -> list:
-    """The secrets the gate holds, whole: every credential file its config names, the Google client secret and every
-    grant's refresh token. None has a fixed shape, so SECRET alone lets them through."""
-    known = [path.read_text().strip() for path in secret_files(config) if path.is_file()]
+    """The secrets the gate holds, whole: every credential file its config names, the vault's private key, the Google
+    client secret and every grant's refresh token. None has a fixed shape, so SECRET alone lets them through."""
+    files = [*secret_files(config)]
+    if (config.get("vault") or {}).get("ssh_key"):
+        files.append(Path(config["vault"]["ssh_key"]))
+    known = [path.read_text().strip() for path in files if path.is_file()]
     state = Path(config["state"])
     if (state / "client_secret.json").exists():
         client = json.loads((state / "client_secret.json").read_text())
         known.append(str(client.get("installed", client).get("client_secret") or ""))
     known += [str(json.loads(path.read_text()).get("refresh_token") or "") for path in sorted(state.glob("*-token.json"))]
+    # A title holds a many-line secret (the private key) as written or with its lines joined: each line goes on its own.
+    known += [line.strip() for secret in known if "\n" in secret for line in secret.splitlines() if len(line.strip()) >= 16]
     return [secret for secret in known if secret]
 
 
@@ -396,7 +401,7 @@ def post_summary(config: dict, hours: float) -> int:
     filename = f"gate-summary-{now.astimezone(KST):%Y-%m-%d}.md"
     base = urlsplit(config.get("discord_api_base", "https://discord.com/api/v10"))
     connection_class = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
-    authorization = "Bot " + known[0]
+    authorization = "Bot " + Path(config["owner_proof"]["token_file"]).read_text().strip()
     content, attachment = redact(content, *known), redact(attachment, *known)
     body, content_type = multipart({"content": content, "allowed_mentions": {"parse": []}, "flags": 4,
                                     "attachments": [{"id": 0, "filename": filename}]}, filename, attachment.encode())

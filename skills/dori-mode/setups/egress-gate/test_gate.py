@@ -3733,6 +3733,48 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("secret [가림]", self.cards[message])
         self.assertEqual(attachment.count("secret [가림]"), len(secrets))
 
+    async def test_summary_posts_with_the_bot_token_whatever_the_config_key_order(self):
+        # Review 2 of #554 (finding 1): the post took the first secret found as its bot token, so a config with web
+        # before owner_proof sent the search key to Discord.
+        self.approval()
+        Path(self.config["web"]["search"]["key_file"]).write_text("search-key-with-no-token-shape\n")
+        self.config = {"web": self.config["web"], **{k: v for k, v in self.config.items() if k != "web"}}
+        now = dt.datetime.now(dt.timezone.utc)
+        self.write_day([{"id": "c0", "ts": (now - dt.timedelta(hours=1)).isoformat(), "uid": 1004, "api": "drive",
+                         "op": "files.create", "method": "POST", "status": 200,
+                         "resource": {"id": "file0", "name": "plain"}, "folders": [], "snapshot": None,
+                         "restorable": False}])
+        with contextlib.redirect_stdout(io.StringIO()):
+            await asyncio.to_thread(summary.post_summary, self.config, 24)
+        (post,) = [seen for seen in self.seen if seen[0] == "POST" and seen[1].endswith("/messages")]
+        # Then: the post went with the bot token, never another secret.
+        self.assertEqual(post[2]["authorization"], "Bot " + (self.state / "bot").read_text().strip())
+
+    async def test_summary_masks_the_vault_private_key_whole_and_line_by_line(self):
+        # Review 2 of #554 (finding 2): the vault's private key is a gate secret too, and has many lines; a title can
+        # hold it as written or with its lines joined by spaces.
+        self.approval()
+        # Built from pieces, body not key-shaped: a whole key literal in the tree sets off secret scanners.
+        label = "OPENSSH " + "PRIVATE KEY"
+        lines = ["-----BEGIN " + label + "-----", "notakey-alpha-" + "q" * 30, "notakey-bravo-" + "z" * 30,
+                 "-----END " + label + "-----"]
+        (self.state / "vault-key").write_text("\n".join(lines) + "\n")
+        self.config["vault"] = {"dir": str(self.state / "vault.git"), "ssh_key": str(self.state / "vault-key"),
+                                "allowed_prefix": "Notes"}
+        now = dt.datetime.now(dt.timezone.utc)
+        self.write_day([{"id": f"c{i}", "ts": (now - dt.timedelta(hours=1, seconds=-i)).isoformat(), "uid": 1004,
+                         "api": "drive", "op": "files.create", "method": "POST", "status": 200,
+                         "resource": {"id": f"file{i}", "name": "key " + title}, "folders": [], "snapshot": None,
+                         "restorable": False} for i, title in enumerate(["\n".join(lines), " ".join(lines)])])
+        with contextlib.redirect_stdout(io.StringIO()):
+            await asyncio.to_thread(summary.post_summary, self.config, 24)
+        (message,) = self.attachments
+        (attachment,) = self.attachments[message].values()
+        # Then: no line of the key, nor the head a shortened title keeps, is in the post or the attachment.
+        for text in (self.cards[message], attachment):
+            for line in lines[1:3]:
+                self.assertNotIn(line[:12], text)
+
     async def test_summary_keeps_a_discord_port_path_only_when_it_is_the_discord_api(self):
         # Review 1 of #518 (finding 1): every refusal on the Discord port kept its whole path, so a webhook capability
         # sent there wrongly went into the attachment.
