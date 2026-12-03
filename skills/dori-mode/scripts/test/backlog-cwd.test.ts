@@ -39,21 +39,26 @@ test("add refuses a --cwd that is missing or a file and stores nothing; a real d
 // lead's backlog add must say where the change lives, as dori launch does; our place is --cwd. Items the intake makes
 // from #dori-pair, the board or the owner's orders go through addItem and keep defaultCwd.
 test("CLI backlog add without --cwd is refused with places to run it again with and stores nothing; with --cwd it is added", async () => {
-  // Given: a config whose defaultCwd is home, and lanes whose places are repo (newest), a removed folder and home
+  // Given: a config whose defaultCwd is "it's home", and lanes whose places are "my repo" (newest), a removed folder and
+  // home, beside a lane record that cannot be read
   const cli = join(import.meta.dir, "../src/cli.ts");
   const config = join(root, "config.json");
-  writeFileSync(config, JSON.stringify({ stateDir: state, defaultCwd: join(root, "home") }));
+  const home = join(root, "it's home");
+  const repo = join(root, "my repo");
+  writeFileSync(config, JSON.stringify({ stateDir: state, defaultCwd: home }));
   mkdirSync(join(state, "lanes"), { recursive: true });
-  mkdirSync(join(root, "repo"));
-  for (const [key, cwd, openedAt] of [["l-repo", join(root, "repo"), "2026-11-17T03:00:00Z"], ["l-gone", join(root, "gone"), "2026-11-17T02:00:00Z"], ["l-home", join(root, "home"), "2026-11-17T01:00:00Z"]] as const)
+  mkdirSync(repo);
+  for (const [key, cwd, openedAt] of [["l-repo", repo, "2026-11-17T03:00:00Z"], ["l-gone", join(root, "gone"), "2026-11-17T02:00:00Z"], ["l-home", home, "2026-11-17T01:00:00Z"]] as const)
     writeFileSync(join(state, "lanes", `${key}.json`), JSON.stringify({ key, title: key, thread: "none", brief: brief, done: "file /x", cwd, openedAt }));
+  writeFileSync(join(state, "lanes", "bad.json"), "{");
   const backlogAdd = (...extra: string[]) => run(viaEnvFile(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state}`, `DORI_ENV_FILE=${join(root, "missing.env")}`,
     process.execPath, cli, "backlog", "add", "q1", "--title", "t", "--brief", brief, "--done", "file /tmp/x", "--no-thread", "qa", ...extra]), { timeoutMs: 20_000 });
-  // When
-  const refused = await backlogAdd();
-  // Then
-  expect({ code: refused.code, out: refused.out, written: existsSync(join(state, "backlog", "items", "q1.json")) }).toEqual({ code: 2, out: "", written: false });
-  expect(refused.err.trim()).toBe(`BACKLOG_REFUSED no --cwd; say where the change lives and run it again with --cwd ${join(root, "repo")} (a recent lane's place), or --cwd ${join(root, "home")} (defaultCwd: work outside any repo, e.g. QA, research, operations); nothing was added`);
-  const added = await backlogAdd("--cwd", join(root, "repo"));
-  expect({ code: added.code, cwd: readItem(state, "q1")?.cwd }).toEqual({ code: 0, cwd: join(root, "repo") });
+  // When / Then: no --cwd, an empty and a blank one are refused alike, with the places quoted for a shell
+  for (const extra of [[], ["--cwd", ""], ["--cwd", "  "]]) {
+    const refused = await backlogAdd(...extra);
+    expect({ code: refused.code, out: refused.out, written: existsSync(join(state, "backlog", "items", "q1.json")) }).toEqual({ code: 2, out: "", written: false });
+    expect(refused.err.trim()).toBe(`BACKLOG_REFUSED no --cwd; say where the change lives and run it again with --cwd '${repo}' (a recent lane's place), or --cwd '${root}/it'\\''s home' (defaultCwd: work outside any repo, e.g. QA, research, operations); nothing was added`);
+  }
+  const added = await backlogAdd("--cwd", repo);
+  expect({ code: added.code, cwd: readItem(state, "q1")?.cwd }).toEqual({ code: 0, cwd: repo });
 });

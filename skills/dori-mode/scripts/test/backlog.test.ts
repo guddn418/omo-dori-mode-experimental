@@ -179,8 +179,8 @@ test("backlog lanes of all Doris on the host count toward hostMaxLanes; a stale 
 });
 
 test("a refused launch holds the item at once; another failure holds it after the second try", async () => {
-  // Given
-  add("refused", { priority: "1" });
+  // Given: the refused item has a place with a space in it, the flaky one none (an intake item); the lead's fix carries the place, quoted for a shell, or asks for one (upstream #303)
+  mkdirSync(join(root, "my repo")); add("refused", { priority: "1", cwd: join(root, "my repo") });
   add("flaky", { priority: "2" });
   const failing = deps({
     launch: async (item) => {
@@ -193,7 +193,7 @@ test("a refused launch holds the item at once; another failure holds it after th
   // Then
   expect(one).toEqual(["BACKLOG_HELD refused: dori launch refused it: LAUNCH_RELATED_THREAD 123: related thread", "BACKLOG_START_FAILED flaky (1/2): aoe add failed"]);
   expect(two).toEqual(["BACKLOG_HELD flaky: start failed 2 times, last: aoe add failed"]);
-  expect(rows.map((r) => r.kind)).toEqual(["backlog-held", "backlog-held"]);
+  expect(rows.map((r) => [r.kind, r.content.match(/--cwd (.*) \(replaces it\)/)?.[1]])).toEqual([["backlog-held", `'${join(root, "my repo")}'`], ["backlog-held", "<where the change lives>"]]);
   expect(readdirSync(join(root, "host"))).toEqual([]);
 });
 

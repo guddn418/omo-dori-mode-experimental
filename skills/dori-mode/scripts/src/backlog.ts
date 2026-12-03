@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { intakeBrief } from "./backlog-pair.ts";
 import type { BacklogSettings } from "./config.ts";
-import { doneSyntaxErrors } from "./done-signals.ts";
+import { doneSyntaxErrors } from "./done-signals.ts"; import { shellQuote } from "./herdr.ts";
 import { LANE_KEY, type Lane, NO_THREAD, statusOf, threadRefProblem } from "./registry.ts";
 import { dirProblem, sharedDirProblem } from "./shared-dir.ts";
 
@@ -949,7 +949,7 @@ export const backlogTick = async (d: TickDeps, opts: { readonly force?: boolean 
         const opened = (e as { thread?: unknown }).thread;
         const keep = typeof opened === "string" ? { thread: opened, whyNew: undefined } : {};
         save(d.stateDir, logged(item, at, `start failed: ${why}`, { status: "open", pane: undefined, startFailures: failures, ...keep, ...(heldWhy ? { held: heldWhy } : {}) }));
-        if (heldWhy) d.inbox("backlog-held", `backlog-held-${item.id}-${at}`, `BACKLOG_HELD ${item.id} (${item.title}): ${heldWhy} -> fix it with dori backlog add ${item.id} ... --cwd ${item.cwd ?? "<where the change lives>"} (replaces it), or dori backlog drop ${item.id}`);
+        if (heldWhy) d.inbox("backlog-held", `backlog-held-${item.id}-${at}`, `BACKLOG_HELD ${item.id} (${item.title}): ${heldWhy} -> fix it with dori backlog add ${item.id} ... --cwd ${item.cwd ? shellQuote(item.cwd) : "<where the change lives>"} (replaces it), or dori backlog drop ${item.id}`);
         lines.push(heldWhy ? `BACKLOG_HELD ${item.id}: ${heldWhy}` : `BACKLOG_START_FAILED ${item.id} (${failures}/${MAX_FAILED_STARTS}): ${why}`);
       }
     }

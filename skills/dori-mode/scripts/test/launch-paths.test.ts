@@ -19,7 +19,7 @@ const launch = async (dir: string, brief: string, cwd: string | undefined) => {
     `PATH=${bin}`, `DORI_CONFIG=${join(dir, "missing.json")}`, `DORI_STATE_DIR=${state}`, `DORI_ENV_FILE=${join(dir, "missing.env")}`,
     process.execPath, cli, "launch", "qa-paths", "--title", "t", "--brief", brief, "--done", "file /x", "--no-thread", "QA", "--model", "m", ...(cwd === undefined ? [] : ["--cwd", cwd]),
   ]), { timeoutMs: 20_000 });
-  return { code: r.code, err: r.err.trim(), out: r.out, logged: existsSync(join(state, "lanes.log")) };
+  return { code: r.code, err: r.err.trim(), out: r.out, logged: existsSync(join(state, "lanes.log")), stateMade: existsSync(state) };
 };
 
 test("a --cwd that is not a directory is refused before anything is written or asked", async () => {
@@ -29,7 +29,7 @@ test("a --cwd that is not a directory is refused before anything is written or a
     writeFileSync(brief, "# brief\n");
     for (const cwd of [join(state.dir, "gone"), brief]) {
       const r = await launch(state.dir, brief, cwd);
-      expect(r).toEqual({ code: 1, err: `LAUNCH_NO_CWD qa-paths: no directory ${cwd}; nothing was written or opened`, out: "", logged: false });
+      expect(r).toEqual({ code: 1, err: `LAUNCH_NO_CWD qa-paths: no directory ${cwd}; nothing was written or opened`, out: "", logged: false, stateMade: false });
       expect(readFileSync(brief, "utf8")).toBe("# brief\n");
     }
   } finally {
@@ -45,11 +45,20 @@ test("a launch without --cwd is refused before anything is written or asked", as
   try {
     const brief = join(state.dir, "brief.md");
     writeFileSync(brief, "Fix the login.\n");
-    const r = await launch(state.dir, brief, undefined);
-    expect({ code: r.code, out: r.out, logged: r.logged }).toEqual({ code: 1, out: "", logged: false });
-    expect(r.err).toStartWith("LAUNCH_NO_CWD qa-paths: no --cwd; ");
-    expect(r.err).toEndWith("; nothing was written or opened");
+    // an empty or blank --cwd says no more than a missing one; the refusal reads the lanes without making their folder
+    for (const cwd of [undefined, "", "  "]) {
+      const r = await launch(state.dir, brief, cwd);
+      expect({ code: r.code, out: r.out, logged: r.logged, stateMade: r.stateMade }).toEqual({ code: 1, out: "", logged: false, stateMade: false });
+      expect(r.err).toStartWith("LAUNCH_NO_CWD qa-paths: no --cwd; ");
+      expect(r.err).toEndWith("; nothing was written or opened");
+    }
     expect(readFileSync(brief, "utf8")).toBe("Fix the login.\n");
+    // a lane record that cannot be read leaves the refusal as it is
+    mkdirSync(join(state.dir, "state", "lanes"), { recursive: true });
+    writeFileSync(join(state.dir, "state", "lanes", "bad.json"), "{");
+    const r = await launch(state.dir, brief, undefined);
+    expect({ code: r.code, logged: r.logged }).toEqual({ code: 1, logged: false });
+    expect(r.err).toStartWith("LAUNCH_NO_CWD qa-paths: no --cwd; ");
   } finally {
     state.done();
   }
@@ -60,7 +69,7 @@ test("a brief file that is not there is refused first, before any warning or wri
   try {
     const brief = join(state.dir, "missing.md");
     const r = await launch(state.dir, brief, state.dir);
-    expect(r).toEqual({ code: 1, err: `brief not found: ${brief}`, out: "", logged: false });
+    expect(r).toEqual({ code: 1, err: `brief not found: ${brief}`, out: "", logged: false, stateMade: false });
   } finally {
     state.done();
   }

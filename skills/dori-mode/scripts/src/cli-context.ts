@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 
 import { currentTmuxSession } from "./aoe.ts";
+import { shellQuote } from "./herdr.ts";
 import type { BudgetLimits } from "./supervision.ts";
 import { literalNewlineProblem } from "./messenger/literal-newline.ts";
 import { areaSignals, hasSignals, oneLine, tagsOf } from "./lane-signals.ts";
@@ -19,11 +20,12 @@ export const die = (message: string, code = 1): never => {
 
 // What dori launch and backlog add without --cwd print after their token: the lead says where the change lives (upstream
 // sisyphuslabs/dori-superagent#303, https://github.com/sisyphuslabs/dori-superagent/pull/303) and can run it again with
-// one of these as written: the places of the newest lanes that still exist, then defaultCwd
-export const cwdChoices = async (registry: { readonly list: () => Promise<readonly Lane[]> }, defaultCwd: string): Promise<string> => {
-  const lanes = [...(await registry.list())].sort((a, b) => b.openedAt.localeCompare(a.openedAt));
+// one of these as written, quoted for a shell: the places of the newest lanes that still exist, then defaultCwd. The
+// lanes are scanned, which makes no folder and skips a record it cannot read, so the refusal stays write-free and sure
+export const cwdChoices = async (registry: { readonly scan: () => Promise<{ readonly lanes: readonly Lane[] }> }, defaultCwd: string): Promise<string> => {
+  const lanes = [...(await registry.scan()).lanes].sort((a, b) => b.openedAt.localeCompare(a.openedAt));
   const recent = [...new Set(lanes.map((l) => l.cwd ?? ""))].filter((c) => c !== "" && c !== defaultCwd && statSync(c, { throwIfNoEntry: false })?.isDirectory()).slice(0, 2);
-  const choices = [...recent.map((c) => `--cwd ${c} (a recent lane's place)`), `--cwd ${defaultCwd} (defaultCwd: work outside any repo, e.g. QA, research, operations)`];
+  const choices = [...recent.map((c) => `--cwd ${shellQuote(c)} (a recent lane's place)`), `--cwd ${shellQuote(defaultCwd)} (defaultCwd: work outside any repo, e.g. QA, research, operations)`];
   return `no --cwd; say where the change lives and run it again with ${choices.join(", or ")}`;
 };
 

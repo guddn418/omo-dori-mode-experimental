@@ -25,7 +25,7 @@ const backlogCommand: Command = async (context) => {
       const itemId = id ?? die("usage: dori backlog add <id> --title T --brief FILE --done \"...\" --cwd DIR");
       // as dori launch: the lead says where the change lives (upstream sisyphuslabs/dori-superagent#303,
       // https://github.com/sisyphuslabs/dori-superagent/pull/303); the intake's own items keep defaultCwd
-      if (opt("cwd") === undefined) die(`BACKLOG_REFUSED ${await cwdChoices(deps.registry, config.defaultCwd)}; nothing was added`, 2);
+      if (!opt("cwd")) die(`BACKLOG_REFUSED ${await cwdChoices(deps.registry, config.defaultCwd)}; nothing was added`, 2);
       const ownerLink = opt("owner-link");
       const ownerProblem = ownerLink ? await ownerLinkProblem(ownerLink) : undefined;
       if (ownerLink && ownerProblem && !config.backlog.writeNeedsOwnerLink) die(`BACKLOG_REFUSED --owner-link ${ownerLink}: ${ownerProblem}`, 2);
