@@ -1,5 +1,6 @@
 import { MessengerError } from "./http.ts";
 import type { Slack } from "./slack.ts";
+import { fromOtherSlackIdentity, type SlackIdentity } from "./slack-identity.ts";
 import { type LedgerThread, type ThreadLedger, type ThreadRoot, tsAfter } from "./thread-ledger.ts";
 
 export type Inbound = {
@@ -15,15 +16,14 @@ export type Inbound = {
 
 type Recent = { readonly ts: string; readonly user?: string | undefined; readonly text: string };
 
-type Msg = { readonly ts?: string; readonly thread_ts?: string; readonly user?: string; readonly text?: string; readonly bot_id?: string; readonly channel?: string };
+type Msg = { readonly ts?: string; readonly thread_ts?: string; readonly user?: string; readonly text?: string; readonly bot_id?: string; readonly app_id?: string; readonly bot_profile?: { readonly app_id?: string }; readonly subtype?: string; readonly channel?: string };
 type ThreadView = { readonly root_msg?: Msg & { readonly channel?: string }; readonly unread_replies?: readonly Msg[] };
 type Counted = { readonly id: string; readonly has_unreads?: boolean; readonly mention_count?: number };
 type RepliesPage = { readonly messages?: readonly Msg[]; readonly response_metadata?: { readonly next_cursor?: string } };
 
 const recentBefore = (messages: readonly Msg[], currentTs: string): readonly Recent[] => messages.flatMap((m) => m.ts && tsAfter(currentTs, m.ts) ? [{ ts: m.ts, user: m.user, text: (m.text ?? "").split(/\r?\n/, 1)[0] ?? "" }] : []).slice(-3);
 
-export type InboundOptions = {
-  readonly selfUserId: string;
+export type InboundOptions = SlackIdentity & {
   readonly threadsViewLimit?: number;
   readonly warn?: (message: string) => void;
 };
@@ -44,7 +44,7 @@ export const pollSlackInbound = async (slack: Slack, ledger: ThreadLedger, opts:
     seen.add(k);
     out.push(i);
   };
-  const fromOthers = (m: Msg) => m.user !== undefined && m.user !== opts.selfUserId && !m.bot_id;
+  const fromOthers = (m: Msg) => fromOtherSlackIdentity(m, opts);
   const userTokenOnly = async (method: keyof typeof USER_TOKEN_ONLY, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
     try {
       return await slack.call(method, params);

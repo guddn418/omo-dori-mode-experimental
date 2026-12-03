@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { configPath, envFilePath, loadConfig, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { newAttempt, noteUneyed, readUneyed } from "../../scripts/src/messenger/slack.ts";
+import { fromOtherSlackIdentity } from "../../scripts/src/messenger/slack-identity.ts";
 import { slackToken, TokenFileError } from "../../scripts/src/slack-token.ts";
 import type { LedgerThread } from "../../scripts/src/messenger/thread-ledger.ts";
 
@@ -77,8 +78,6 @@ export type SlackEvent = {
 export type Self = { readonly userId: string; readonly botId: string };
 export type Addressed = "dm" | "mention" | "own-thread" | "name" | null;
 
-// Subtypes that are a person writing. Edits, deletes, joins and bot posts are not taken in.
-const HUMAN_SUBTYPES: ReadonlySet<string | undefined> = new Set([undefined, "thread_broadcast", "file_share"]);
 const SEEN_MAX = 2000;
 
 export type WatchDeps = {
@@ -181,7 +180,9 @@ export class SlackWatch {
 
   async handle(ev: SlackEvent): Promise<Record<string, unknown> | null> {
     if (ev.type !== "message" && ev.type !== "app_mention") return null;
-    if (!ev.channel || !ev.ts || !ev.user || ev.bot_id || !HUMAN_SUBTYPES.has(ev.subtype) || ev.user === this.self.userId) return null;
+    // upstream #308 (fixes #307): another agent's or bot's post is taken in like a person's; only this Dori's own
+    // user and bot, edits, deletes and joins are not
+    if (!ev.channel || !ev.ts || !ev.user || !fromOtherSlackIdentity(ev, { selfUserId: this.self.userId, ...(this.self.botId ? { selfBotId: this.self.botId } : {}) })) return null;
     const key = `${ev.channel}:${ev.ts}`;
     if (this.seen.has(key)) return null;
     this.seen.add(key);

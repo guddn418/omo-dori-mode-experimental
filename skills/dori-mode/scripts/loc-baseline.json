@@ -40,7 +40,7 @@
   "test/pause-close.test.ts": 356,
   "test/rollover-audit.test.ts": 405,
   "test/send-cli.test.ts": 768,
-  "test/slack-watch.test.ts": 596,
+  "test/slack-watch.test.ts": 595,
   "test/state-git.test.ts": 251,
   "test/submit.test.ts": 322,
   "test/thread-map.test.ts": 444,

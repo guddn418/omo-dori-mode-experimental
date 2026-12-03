@@ -14,7 +14,7 @@ export type UploadFile = { readonly filename: string; readonly length: number; r
 const ONCE: RetryPolicy = { attempts: 1, baseMs: 0, maxMs: 0 };
 
 // Upstream #182 / #180: these Web API methods reject JSON bodies even with valid arguments.
-const FORM_METHODS: ReadonlySet<string> = new Set(["conversations.replies", "files.getUploadURLExternal"]);
+const FORM_METHODS: ReadonlySet<string> = new Set(["conversations.replies", "files.getUploadURLExternal", "bots.info"]);
 
 export class Slack {
   constructor(
