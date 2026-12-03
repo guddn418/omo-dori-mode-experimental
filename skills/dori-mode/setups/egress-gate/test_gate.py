@@ -2116,17 +2116,20 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.reactions[(message, quote(emoji))] = [{"id": owner, "bot": False}]
 
     async def batch_folder(self, batch, name="짱돌", parent="root1"):
-        return await self.request(path="/www.googleapis.com/drive/v3/files?fields=id", proof=False,
+        """A folder create under the batch, or (batch None) a plain one with the owner message."""
+        return await self.request(path="/www.googleapis.com/drive/v3/files?fields=id", proof=batch is None,
                                   data={"name": name, "mimeType": self.FOLDER, "parents": [parent]},
-                                  headers={"x-dori-batch": batch})
+                                  headers={"x-dori-batch": batch} if batch else {})
 
-    async def batch_upload(self, batch, content=b"hello", parent="new"):
-        meta = json.dumps({"name": "a.md", "parents": [parent]})
+    async def batch_upload(self, batch, content=b"hello", parent="new", name="a.md"):
+        """A multipart upload under the batch, or (batch None) a plain one with the owner message."""
+        meta = json.dumps({"name": name, "parents": [parent]}, ensure_ascii=False)
         raw = (f"--b0\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
                f"--b0\r\nContent-Type: text/markdown\r\n\r\n").encode() + content + b"\r\n--b0--\r\n"
         return await self.request(path="/www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id",
-                                  raw=raw, proof=False, headers={"x-dori-batch": batch,
-                                                                 "content-type": "multipart/related; boundary=b0"})
+                                  raw=raw, proof=batch is None,
+                                  headers={**({"x-dori-batch": batch} if batch else {}),
+                                           "content-type": "multipart/related; boundary=b0"})
 
     async def batch_move(self, batch, to="new"):
         return await self.request("PATCH", f"/www.googleapis.com/drive/v3/files/m1?addParents={to}&removeParents=old1"
@@ -2340,23 +2343,28 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, json.loads(body)["error"]), (403, "batch-expired"))
         self.assertEqual(self.writes(), [])
 
+    async def legacy_limit_card(self, data):
+        """A Drive write parked on its own card by the owner-message limit, as gates before 2026-11-23 did (this gate
+        refuses it toward a batch); such cards still wait after an upgrade and must still merge."""
+        with patch.object(gate, "batch_write_key", return_value=None):
+            return (await self.request(path="/www.googleapis.com/drive/v3/files?fields=id", data=data))[0]
+
     async def test_waiting_cards_on_the_list_merge_into_the_batch_and_close_with_its_decision(self):
-        # Given: two writes parked by the owner-message limit, one on the list and one not.
+        # Given: an older gate's limit card on the list, and a card for a share (its own reason) that is not.
         self.approval()
         self.config["limits"] = {"writes_per_owner_message": 1}
         self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
         folder = {"mimeType": self.FOLDER, "parents": ["root1"]}
-        self.assertEqual((await self.request(path="/www.googleapis.com/drive/v3/files?fields=id",
-                                             data={"name": "짱돌", **folder}))[0], 202)
-        self.assertEqual((await self.request(path="/www.googleapis.com/drive/v3/files?fields=id",
-                                             data={"name": "옥돌", **folder}))[0], 202)
+        self.assertEqual(await self.legacy_limit_card({"name": "짱돌", **folder}), 202)
+        self.assertEqual((await self.request(path="/www.googleapis.com/drive/v3/files/f/permissions", data={
+            "type": "user", "role": "reader", "emailAddress": "partner@example.net"}))[0], 202)
         listed, other = self.service.pending()
         other_card = self.cards[other["message"]]
-        # And: the waiting list names each limit card's batch item, so the Dori can copy it onto its list.
+        # And: the waiting list names the limit card's batch item, so the Dori can copy it onto its list.
         rows = json.loads((await self.request("GET", "/_gate/pending", proof=False))[1])
-        self.assertEqual([(r["item"], r["owner_message"]) for r in rows],
-                         [({"kind": "folder", "name": name, "parent": "root1"}, "https://discord.com/channels/10/20/100")
-                          for name in ("짱돌", "옥돌")])
+        self.assertEqual([(r.get("item"), r["owner_message"]) for r in rows],
+                         [({"kind": "folder", "name": "짱돌", "parent": "root1"}, "https://discord.com/channels/10/20/100"),
+                          (None, "https://discord.com/channels/10/20/100")])
         # When: the batch comes in.
         _, answer = await self.submit_batch()
         batch = self.service.batch(answer["batch"])
@@ -2380,8 +2388,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["id"] for e in self.service.pending()], [other["id"]])
         self.assertEqual(json.loads((await self.batch_folder(answer["batch"]))[1])["error"], "batch-item-used")
         # And: a ⛔ on a batch closes its merged cards as cancelled without running them.
-        await self.request(path="/www.googleapis.com/drive/v3/files?fields=id", data={"name": "짱돌", "mimeType": self.FOLDER,
-                                                                                     "parents": ["root2"]})
+        await self.legacy_limit_card({"name": "짱돌", "mimeType": self.FOLDER, "parents": ["root2"]})
         items = [{"kind": "folder", "name": "짱돌", "parent": "root2"}]
         _, answer = await self.submit_batch(items, title="취소할 묶음")
         merged = [e for e in self.service.pending() if e.get("batch") == answer["batch"]][0]
@@ -2391,6 +2398,158 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.writes()), writes)
         self.assertTrue(self.cards[merged["message"]].startswith("⛔ 취소됨\n🔗 묶음 카드로 합침"))
         self.assertEqual([e["id"] for e in self.service.pending()], [other["id"]])
+
+    def survey_tree(self, count=76):
+        """The 2026-11-23 job: 76 survey files in a folder tree (two days, raw and registered), as one batch list."""
+        folders = [("d1", "1일차", "top"), ("d2", "2일차", "top"), ("d1r", "원본", "d1"), ("d1j", "정합", "d1"),
+                   ("d2r", "원본", "d2"), ("d2j", "정합", "d2")]
+        items = [{"kind": "folder", "ref": "top", "name": "KCL 측량", "parent": "root1"}]
+        items += [{"kind": "folder", "ref": ref, "name": name, "parent_ref": parent} for ref, name, parent in folders]
+        files = [(f"p{i:03d}.las", f"points {i}".encode()) for i in range(count)]
+        items += [{"kind": "upload", "name": name, "parent_ref": ("d1r", "d1j", "d2r", "d2j")[i % 4],
+                   "size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+                  for i, (name, content) in enumerate(files)]
+        return items, files
+
+    async def test_a_76_file_tree_past_the_limit_is_one_batch_card_not_a_card_per_write(self):
+        # Owner 2026-11-23 "낱개로 쏟아지는거 다 수정해야해": YooDori sent 76 files one by one past the limit and the
+        # owner got ~40 cards, the same file again on each retry, and every file under a parked folder failed.
+        # Given: the owner message already used its one write.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        items, files = self.survey_tree()
+        writes = len(self.writes())
+        # When: the Dori sends the tree write by write, then all of it again.
+        for _ in range(2):
+            status, body = await self.batch_folder(None, "KCL 측량", "root1")
+            self.assertEqual((status, json.loads(body)), (403, {
+                "error": "owner-message-write-limit", "next": "POST /_gate/batch",
+                "item": {"kind": "folder", "name": "KCL 측량", "parent": "root1"}}))
+            for item, (name, content) in zip(items[7:], files):
+                status, body = await self.batch_upload(None, content, "root1", name)
+                self.assertEqual((status, json.loads(body)["item"]),
+                                 (403, {**{k: item[k] for k in ("kind", "name", "size", "sha256")}, "parent": "root1"}))
+        # Then: no card, nothing waiting, nothing written; each refusal names its batch item and the way on.
+        self.assertEqual((self.batch_card_posts(), self.service.pending(), len(self.writes())), ([], [], writes))
+        # When: the Dori hands in the whole tree as one list, and again.
+        status, answer = await self.submit_batch(items, title="KCL 측량 자료")
+        self.assertEqual((status, answer["status"]), (202, "pending_approval"))
+        again = await self.submit_batch(items, title="KCL 측량 자료")
+        self.assertEqual((again[0], again[1]["batch"]), (200, answer["batch"]))
+        # Then: one card for the whole job, with its counts and size.
+        self.assertEqual(len(self.batch_card_posts()), 1)
+        batch = self.service.batch(answer["batch"])
+        self.assertIn("KCL 측량 자료: 폴더 7개 만들기 · 파일 76개 올리기 · 합계 ",
+                      self.cards[batch["message"]].splitlines()[1])
+        # When: the owner presses ✅ once, and the Dori runs the list folders first.
+        self.react(batch["message"])
+        await self.service.poll_approvals()
+        for item in items[:7]:
+            self.assertEqual((await self.batch_folder(answer["batch"], item["name"], item.get("parent", "new")))[0], 200)
+        for name, content in files:
+            self.assertEqual((await self.batch_upload(answer["batch"], content, "new", name))[0], 200)
+        # Then: every folder and file ran once, still under that one card; nothing else and nothing twice runs.
+        self.assertEqual(len(self.writes()) - writes, 83)
+        self.assertEqual(self.service.batch(answer["batch"])["state"], ["done"] * 83)
+        status, body = await self.batch_upload(answer["batch"], b"not listed", "new", "p999.las")
+        self.assertEqual((status, json.loads(body)["error"]), (403, "batch-item-not-listed"))
+        status, body = await self.batch_upload(answer["batch"], files[0][1], "new", files[0][0])
+        self.assertEqual((status, json.loads(body)["error"]), (403, "batch-item-used"))
+        self.assertEqual((len(self.batch_card_posts()), len(self.writes()) - writes), (1, 83))
+
+    async def test_writes_past_the_limit_that_cannot_batch_wait_on_one_card_per_owner_message(self):
+        # Given: the owner message already used its one write.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        tasks = "/tasks.googleapis.com/tasks/v1/lists/l/tasks"
+        self.assertEqual((await self.request(path=tasks, data={"title": "0"}))[0], 200)
+        writes = len(self.writes())
+        # When: one more task, the same task again, then another task.
+        status, first = await self.request(path=tasks, data={"title": "A"})
+        first = json.loads(first)
+        self.assertEqual((status, first["status"]), (202, "pending_approval"))
+        status, retry = await self.request(path=tasks, data={"title": "A"})
+        self.assertEqual((status, json.loads(retry)), (202, first))
+        status, other = await self.request(path=tasks, data={"title": "B"})
+        # Then: one card; the retry gets that card back, the other write waits on it without a card of its own.
+        self.assertEqual((status, json.loads(other)), (403, {"error": "owner-message-limit-card-waiting",
+                                                            "card": first["card"], "id": first["id"]}))
+        self.assertEqual((len(self.batch_card_posts()), [e["id"] for e in self.service.pending()]), (1, [first["id"]]))
+        # When: the owner approves it.
+        self.approve()
+        await self.service.poll_approvals()
+        # Then: exactly that write ran, and the next write past the limit gets the next card.
+        self.assertEqual([json.loads(w[3])["title"] for w in self.writes()[writes:]], ["A"])
+        self.assertEqual((await self.request(path=tasks, data={"title": "B"}))[0], 202)
+        self.assertEqual(len(self.batch_card_posts()), 2)
+
+    async def test_a_write_refused_past_the_limit_replaces_no_card_and_a_revision_still_replaces_its_own(self):
+        # Given: past the limit, a waiting limit card (task A) and a card with its own reason (an outside invite).
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        tasks = "/tasks.googleapis.com/tasks/v1/lists/l/tasks"
+        self.assertEqual((await self.request(path=tasks, data={"title": "0"}))[0], 200)
+        self.assertEqual((await self.request(path=tasks, data={"title": "A"}))[0], 202)
+        self.assertEqual((await self.request(data={"summary": "Invite", "attendees": [{"email": "outside@example.net"}]}))[0], 202)
+        task, invite = self.service.pending()
+        # When: the same invite comes again without the outside guest, so only the limit holds it.
+        status, body = await self.request(data={"summary": "Invite"})
+        # Then: it is refused, and the invite card it would have replaced still waits untouched.
+        self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-limit-card-waiting"))
+        self.assertEqual([e["id"] for e in self.service.pending()], [task["id"], invite["id"]])
+        self.assertTrue(self.cards[invite["message"]].startswith("승인 필요"))
+        # When: a revised version of the waiting task comes in.
+        self.assertEqual((await self.request(path=tasks, data={"title": "A", "notes": "고친 판"}))[0], 202)
+        # Then: it replaces that card, and one limit card still waits.
+        self.assertTrue(self.cards[task["message"]].startswith("🔁 새 판으로 대체됨"))
+        limit_cards = [e for e in self.service.pending() if e["reason"] == "owner-message-write-limit"]
+        self.assertEqual([json.loads(base64.b64decode(e["body"]))["notes"] for e in limit_cards], ["고친 판"])
+        self.assertEqual(len(self.batch_card_posts()), 3)
+
+    async def test_a_drive_write_past_the_limit_that_no_batch_list_takes_gets_its_own_card(self):
+        # Review 1 of #517 (finding 2): a folder name holding "://" has a batch key, but POST /_gate/batch refuses an
+        # item with "://" (batch-external-url), so the way on the refusal named could never run.
+        # Given: the owner message already used its one write.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        name = "https://example.net 자료"
+        status, answer = await self.submit_batch([{"kind": "folder", "name": name, "parent": "root1"}])
+        self.assertEqual((status, answer["reasons"]), (403, ["batch-external-url"]))
+        # When: the Dori makes that folder past the limit.
+        status, body = await self.batch_folder(None, name, "root1")
+        # Then: it waits on a card of its own instead of being sent to a list that refuses it.
+        self.assertEqual((status, json.loads(body)["status"]), (202, "pending_approval"))
+        self.assertEqual([e["reason"] for e in self.service.pending()], ["owner-message-write-limit"])
+
+    async def test_a_revision_replaces_a_limit_card_that_stayed_in_the_approval_channel(self):
+        # Review 1 of #517 (finding 3): a card whose thread could not be made stays in the approval channel, and every
+        # revision of it was refused as another write, so the owner had to decide the stale card first.
+        # Given: past the limit, task A's card posted while Discord refused to open its thread.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        tasks = "/tasks.googleapis.com/tasks/v1/lists/l/tasks"
+        self.assertEqual((await self.request(path=tasks, data={"title": "0"}))[0], 200)
+        real_call = self.service.bot_call
+
+        async def no_threads(method, path, data=None):
+            if method == "POST" and path.endswith("/threads"):
+                return 503, {}, b"{}"
+            return await real_call(method, path, data)
+
+        self.service.bot_call = no_threads
+        self.assertEqual((await self.request(path=tasks, data={"title": "A"}))[0], 202)
+        (task,) = self.service.pending()
+        self.assertEqual(task["thread"], "20")
+        self.service.bot_call = real_call
+        # When: a revised version of task A comes in.
+        status, _ = await self.request(path=tasks, data={"title": "A", "notes": "고친 판"})
+        # Then: it replaces that card where it stands, and one limit card still waits.
+        self.assertEqual(status, 202)
+        self.assertTrue(self.cards[task["message"]].startswith("🔁 새 판으로 대체됨"))
+        (revised,) = self.service.pending()
+        self.assertEqual((json.loads(base64.b64decode(revised["body"]))["notes"], revised["thread"]), ("고친 판", "20"))
 
     async def order_request(self, order="17", **kwargs):
         return await self.request(proof=False, headers={"x-dori-owner-order": order, **kwargs.pop("headers", {})},
@@ -3711,6 +3870,113 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request(path="/_gate/restore/" + rows[-1]["id"]))[0], 200)
         self.assertNotIn("Notes/new.md", run("git", "--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main"))
         self.assertEqual(run("git", "--git-dir", str(remote), "show", "main:Big.md"), "x" * 100000)
+
+    async def test_a_move_out_of_a_folder_the_owner_does_not_own_past_the_limit_gets_its_own_card(self):
+        # Review 2 of #517 (finding 1): the batch redirect checked the item's shape, not the ownership POST /_gate/batch
+        # checks, so a move out of another owner's folder was sent to a list that refuses it (batch-not-owned).
+        # Given: the owner message already used its one write, and the source folder is not the owner's.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        self.foreign_files = {"theirs1"}
+        status, answer = await self.submit_batch([{"kind": "move", "file": "m1", "from": "theirs1", "to": "new1"}])
+        self.assertEqual((status, answer["reasons"]), (403, ["batch-not-owned"]))
+        # When: the Dori moves the owned file out of that folder past the limit.
+        status, body = await self.request("PATCH", "/www.googleapis.com/drive/v3/files/m1?addParents=new1"
+                                          "&removeParents=theirs1&fields=id")
+        # Then: it waits on a card of its own instead of being sent to a list that refuses it.
+        self.assertEqual((status, json.loads(body)["status"]), (202, "pending_approval"))
+        self.assertEqual([e["reason"] for e in self.service.pending()], ["owner-message-write-limit"])
+
+    async def test_another_note_past_the_limit_waits_on_the_card_and_replaces_nothing(self):
+        # Review 2 of #517 (finding 2): a waiting card was replaced by any note write, since every note shares the
+        # route /_vault/note, so unrelated notes each cancelled the last card and posted their own.
+        # Given: a vault, and an owner message past its one write with a card waiting for Notes/a.md.
+        run = lambda *a, cwd=None: subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout
+        work, remote = self.state / "seed", self.state / "remote.git"
+        run("git", "init", "-q", "--bare", "-b", "main", str(remote))
+        run("git", "init", "-q", "-b", "main", str(work))
+        (work / "Notes").mkdir()
+        (work / "Notes" / "a.md").write_text("v0")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A", cwd=work)
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed", cwd=work)
+        run("git", "push", "-q", str(remote), "main", cwd=work)
+        self.config["vault"] = {"dir": str(self.state / "vault.git"), "remote": "file://" + str(remote),
+                                "ssh_key": str(self.state / "unused-key"), "allowed_prefix": "Notes"}
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=b"v1"))[0], 200)
+        status, body = await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=b"v2")
+        self.assertEqual(status, 202)
+        card = json.loads(body)
+        # When: the Dori writes another note.
+        status, body = await self.request("PUT", "/_vault/note?path=Notes/b.md", raw=b"other")
+        # Then: it waits on that card, and the card still waits untouched.
+        self.assertEqual((status, json.loads(body)), (403, {"error": "owner-message-limit-card-waiting",
+                                                            "card": card["card"], "id": card["id"]}))
+        (entry,) = self.service.pending()
+        self.assertEqual(entry["id"], card["id"])
+        self.assertTrue(self.cards[entry["message"]].startswith("승인 필요"))
+        # When: a revision of the waiting note comes in. Then: it still replaces its own card.
+        self.assertEqual((await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=b"v3"))[0], 202)
+        self.assertTrue(self.cards[entry["message"]].startswith("🔁 새 판으로 대체됨"))
+        self.assertEqual([base64.b64decode(e["body"]) for e in self.service.pending()], [b"v3"])
+
+    async def test_a_header_only_revision_past_the_limit_replaces_the_card_and_runs_with_its_header(self):
+        # Review 3 of #517: the same-write check left out the headers the card replays, so a media upload corrected
+        # from text/plain to text/csv got the first card back, and approving it sent text/plain.
+        # Given: the owner message already used its one write, and a media upload waits on its card as text/plain.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        upload = "/www.googleapis.com/upload/drive/v3/files?uploadType=media"
+        status, first = await self.request(path=upload, raw=b"a,b\n", headers={"content-type": "text/plain"})
+        first = json.loads(first)
+        self.assertEqual((status, first["status"]), (202, "pending_approval"))
+        writes = len(self.writes())
+        # When: the same bytes come again as text/csv.
+        status, second = await self.request(path=upload, raw=b"a,b\n", headers={"content-type": "text/csv"})
+        second = json.loads(second)
+        # Then: it is a revision: a new card replaces the first, and approving it uploads as text/csv.
+        self.assertEqual((status, second["status"]), (202, "pending_approval"))
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertEqual([e["id"] for e in self.service.pending()], [second["id"]])
+        self.approve()
+        await self.service.poll_approvals()
+        (write,) = self.writes()[writes:]
+        self.assertEqual(write[2].get("content-type"), "text/csv")
+
+    async def test_restoring_another_revision_of_a_note_past_the_limit_replaces_the_waiting_card(self):
+        # Review 1 of #517 (finding 1): a vault restore parks with an empty body and its content in restore_content,
+        # so two revisions of one note matched as the same retry and the second got the first card back.
+        # Given: a note written twice on one owner message, which then has no writes left.
+        run = lambda *a, cwd=None: subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True).stdout
+        work, remote = self.state / "seed", self.state / "remote.git"
+        run("git", "init", "-q", "--bare", "-b", "main", str(remote))
+        run("git", "init", "-q", "-b", "main", str(work))
+        (work / "Notes").mkdir()
+        (work / "Notes" / "a.md").write_text("v0")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A", cwd=work)
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed", cwd=work)
+        run("git", "push", "-q", str(remote), "main", cwd=work)
+        self.config["vault"] = {"dir": str(self.state / "vault.git"), "remote": "file://" + str(remote),
+                                "ssh_key": str(self.state / "unused-key"), "allowed_prefix": "Notes"}
+        for text in ("v1", "v2"):
+            self.assertEqual((await self.request("PUT", "/_vault/note?path=Notes/a.md", raw=text.encode()))[0], 200)
+        first, second = self.changes()
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 2}
+        # When: the Dori restores the first write (back to v0), then the second instead (back to v1).
+        status, body = await self.request(path="/_gate/restore/" + first["id"])
+        self.assertEqual(status, 202)
+        card = json.loads(body)
+        status, body = await self.request(path="/_gate/restore/" + second["id"])
+        # Then: the second restore is new work: it gets its own card, which replaces the first.
+        self.assertEqual(status, 202)
+        self.assertNotEqual(json.loads(body)["id"], card["id"])
+        (waiting,) = self.service.pending()
+        self.assertEqual(waiting["vault_content"], "v1")
+        self.assertTrue(self.cards[card["card"].rsplit("/", 1)[1]].startswith("🔁 새 판으로 대체됨"))
 
     async def test_admin_restore_requires_no_owner_proof(self):
         await self.request("DELETE", "/tasks.googleapis.com/tasks/v1/lists/l/tasks/t")
