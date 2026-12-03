@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { run } from "../src/run.ts";
@@ -27,7 +27,12 @@ test("a --cwd that is not a directory is refused before anything is written or a
   try {
     const brief = join(state.dir, "brief.md");
     writeFileSync(brief, "# brief\n");
-    for (const cwd of [join(state.dir, "gone"), brief]) {
+    // w/link/../x goes through the link to real/x, a file, though w/x is a folder: the path is checked as the filesystem reads it
+    mkdirSync(join(state.dir, "real", "sub"), { recursive: true });
+    mkdirSync(join(state.dir, "w", "x"), { recursive: true });
+    writeFileSync(join(state.dir, "real", "x"), "");
+    symlinkSync(join(state.dir, "real", "sub"), join(state.dir, "w", "link"));
+    for (const cwd of [join(state.dir, "gone"), brief, `${state.dir}/w/link/../x`]) {
       const r = await launch(state.dir, brief, cwd);
       expect(r).toEqual({ code: 1, err: `LAUNCH_NO_CWD qa-paths: no directory ${cwd}; nothing was written or opened`, out: "", logged: false, stateMade: false });
       expect(readFileSync(brief, "utf8")).toBe("# brief\n");

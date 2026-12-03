@@ -94,7 +94,7 @@ The agent must be available as an aoe tool (`aoe agents` lists built-ins; custom
 Prepare a brief, then open a lane with either backend:
 
 ```sh
-dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md \
+dori launch fix-login --title "Fix login" --brief ~/.dori/briefs/fix-login.md --cwd ~/code/app \
   --done "merged acme/app#412" --thread discord:100000000000000001
 ```
 
