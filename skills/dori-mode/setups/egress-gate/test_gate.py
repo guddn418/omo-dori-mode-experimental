@@ -3705,15 +3705,17 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_summary_masks_the_gates_own_secrets_whole_before_a_title_is_shortened(self):
         # Given: titles carrying the gate's own secrets, none token-shaped (client secret, refresh tokens of the
-        # default and a named grant, the dashboard token, the bot token), and a GitHub token longer than a post title.
+        # default and a named grant, the dashboard token, the bot token, the web search key - review 1 of #554), and a
+        # GitHub token longer than a post title.
         self.approval()
         now = dt.datetime.now(dt.timezone.utc)
         client = json.loads((self.state / "client_secret.json").read_text())
         client["installed"]["client_secret"] = "client-value-with-no-token-shape"
         (self.state / "client_secret.json").write_text(json.dumps(client))
         (self.state / "night-token.json").write_text('{"refresh_token":"night-refresh-value"}')
+        Path(self.config["web"]["search"]["key_file"]).write_text("search-key-with-no-token-shape\n")
         secrets = ["ghp_" + "A" * 36, "client-value-with-no-token-shape", "refresh-secret", "night-refresh-value",
-                   "dashboard-secret", (self.state / "bot").read_text().strip()]
+                   "dashboard-secret", (self.state / "bot").read_text().strip(), "search-key-with-no-token-shape"]
         changes = [{"id": f"c{i}", "ts": (now - dt.timedelta(hours=1, seconds=-i)).isoformat(), "uid": 1004,
                     "api": "drive", "op": "files.create", "method": "POST", "status": 200,
                     "resource": {"id": f"file{i}", "name": "secret " + value},

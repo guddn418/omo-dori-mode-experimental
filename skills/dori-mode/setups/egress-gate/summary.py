@@ -42,14 +42,24 @@ def scrub(value, known=()):
     return value
 
 
+def secret_files(value):
+    """Every file a *_file key of the gate config names, at any depth: that is how the config points at a credential
+    the gate sends (the bot and dashboard tokens, the web search key), so a new one is masked without a list here."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key.endswith("_file") and isinstance(item, str):
+                yield Path(item)
+            else:
+                yield from secret_files(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from secret_files(item)
+
+
 def gate_secrets(config: dict) -> list:
-    """The secrets the gate holds, whole: the bot and dashboard tokens, the Google client secret and every grant's
-    refresh token. None has a fixed shape, so SECRET alone lets them through."""
-    known = [Path(config["owner_proof"]["token_file"]).read_text().strip()]
-    for key in ("owner_order", "owner_todo"):
-        token_file = (config.get(key) or {}).get("token_file")
-        if token_file and Path(token_file).exists():
-            known.append(Path(token_file).read_text().strip())
+    """The secrets the gate holds, whole: every credential file its config names, the Google client secret and every
+    grant's refresh token. None has a fixed shape, so SECRET alone lets them through."""
+    known = [path.read_text().strip() for path in secret_files(config) if path.is_file()]
     state = Path(config["state"])
     if (state / "client_secret.json").exists():
         client = json.loads((state / "client_secret.json").read_text())
